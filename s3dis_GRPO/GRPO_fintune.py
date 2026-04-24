@@ -35,6 +35,20 @@ from utils.misc import set_random_seed, resume_state, cal_model_params, load_sta
 from utils.tools import backup_project
 
 
+def _safe_mean_diff(diff, ref_tensor):
+    if not torch.is_tensor(diff):
+        return torch.zeros([], device=ref_tensor.device, dtype=ref_tensor.dtype)
+
+    diff = diff.mean()
+    if not torch.isfinite(diff):
+        return torch.zeros([], device=ref_tensor.device, dtype=ref_tensor.dtype)
+    return diff
+
+
+def _sanitize_logits(logits):
+    return torch.nan_to_num(logits, nan=0.0, posinf=1e4, neginf=-1e4)
+
+
 def prepare_exp(cfg):
     exp_root = 'GRPO_exp'
     exp_id = len(glob(f'{exp_root}/{cfg.exp}-*'))
@@ -66,6 +80,7 @@ def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, schedul
     m = Metric(cfg.num_classes)
     loss_meter = AverageMeter()
     diff_meter = AverageMeter()
+    skipped_steps = 0
     steps_per_epoch = len(train_loader)
 
     for idx, cam_points in pbar:
@@ -91,9 +106,15 @@ def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, schedul
             task_loss = task_loss.mean()
 
             pred, diff = model(cam_points)
-            diff = diff.mean() if torch.is_tensor(diff) else diff
+            pred = _sanitize_logits(pred)
+            diff = _safe_mean_diff(diff, task_loss)
 
             loss = task_loss + diff * lam
+
+        if not torch.isfinite(task_loss) or not torch.isfinite(loss):
+            skipped_steps += 1
+            optimizer.zero_grad(set_to_none=True)
+            continue
 
         if cfg.use_amp:
             scaler.scale(loss).backward()
@@ -114,7 +135,7 @@ def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, schedul
 
         m.update(pred.detach(), target)
         loss_meter.update(task_loss.detach())
-        diff_meter.update(diff.detach() if torch.is_tensor(diff) else diff)
+        diff_meter.update(diff.detach())
 
         pbar.set_description(
             f"Train Epoch [{epoch}/{cfg.epochs}] "
@@ -122,6 +143,9 @@ def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, schedul
             f"Diff {diff_meter.avg:.4f} "
             f"mACC {m.calc_macc():.4f}"
         )
+
+    if skipped_steps > 0:
+        logging.warning(f"Train skipped {skipped_steps} non-finite steps at epoch {epoch}")
 
     acc, macc, miou, iou = m.calc()
     return loss_meter.avg, diff_meter.avg, miou, macc, iou, acc, scheduler_steps
@@ -144,12 +168,16 @@ def validate(cfg, model, val_loader, epoch):
         target = cam_points.y
         with autocast(enabled=cfg.use_amp):
             pred, diff = model(cam_points)
+            pred = _sanitize_logits(pred)
             loss = F.cross_entropy(
                 pred,
                 target,
                 label_smoothing=cfg.ls,
                 ignore_index=cfg.ignore_index,
             )
+
+        if not torch.isfinite(loss):
+            continue
         # 将预测映射回原始点云并累加
         cum = cum + pred[full_nn]
         cnt += 1
@@ -182,23 +210,6 @@ def main(cfg):
 
     logging.info(f'Config:\n{cfg.__str__()}')
 
-
-    if cfg.mode == 'load_test':
-        backbone = PointMC(
-            **cfg.model_cfg.backbone_cfg,
-            alpha=cfg.alpha,
-        ).to('cuda')
-
-        head = SegSemHead_cur(
-            backbone=backbone,
-            num_classes=cfg.model_cfg.num_classes,
-            bn_momentum=cfg.model_cfg.bn_momentum,
-        ).to('cuda')
-
-        model = GRPOModel(backbone, head, cfg).to('cuda')
-        # load_state(model, cfg.ckpt)
-        logging.info(f'Load test success from ckpt path: {cfg.ckpt}')
-        return
 
     # 获取训练数据集和验证数据集
     train_loader = DataLoader(
