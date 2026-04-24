@@ -387,7 +387,7 @@ if __name__ == '__main__':
                         choices=['l'])
 
     # for dataset
-    parser.add_argument('--dataset', type=str, required=False, default='/mnt/data/0/xxyu/data/s3dis')
+    parser.add_argument('--dataset', type=str, required=False, default='data/s3dis')
     parser.add_argument('--train_loop', type=int, required=False, default=30)
     parser.add_argument('--val_loop', type=int, required=False, default=1)
     parser.add_argument('--val_area', type=str, required=False, default='5')
