@@ -109,7 +109,7 @@ def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, schedul
             pred = _sanitize_logits(pred)
             diff = _safe_mean_diff(diff, task_loss)
 
-            loss = task_loss + diff * lam
+            loss = task_loss #+ diff * lam
 
         if not torch.isfinite(task_loss) or not torch.isfinite(loss):
             skipped_steps += 1
@@ -402,7 +402,7 @@ if __name__ == '__main__':
     parser.add_argument('--train_loop', type=int, required=False, default=30)
     parser.add_argument('--val_loop', type=int, required=False, default=1)
     parser.add_argument('--val_area', type=str, required=False, default='5')
-    parser.add_argument('--batch_size', type=int, required=False, default=8)
+    parser.add_argument('--batch_size', type=int, required=False, default=2)
     parser.add_argument('--num_workers', type=int, required=False, default=16)
 
     # for train
@@ -423,7 +423,7 @@ if __name__ == '__main__':
     parser.add_argument("--device", type=int, required=False, default=4)
     parser.add_argument("--alpha", type=float, required=False, default=1)
     parser.add_argument("--task_name", type=str, required=False, default='segment', choices=['segment', 'classify', 'part_segment'])
-    parser.add_argument("--moe_num_experts", type=int, default=4)
+    parser.add_argument("--moe_num_experts", type=int, default=1)
     parser.add_argument("--moe_noise_std", type=float, required=False, default=1e-3)
     gate_group = parser.add_mutually_exclusive_group()
     gate_group.add_argument("--moe_gate_learnable", dest='moe_gate_learnable', action='store_true')
