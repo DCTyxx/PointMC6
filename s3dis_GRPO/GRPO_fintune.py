@@ -402,7 +402,7 @@ if __name__ == '__main__':
     parser.add_argument('--train_loop', type=int, required=False, default=30)
     parser.add_argument('--val_loop', type=int, required=False, default=1)
     parser.add_argument('--val_area', type=str, required=False, default='5')
-    parser.add_argument('--batch_size', type=int, required=False, default=2)
+    parser.add_argument('--batch_size', type=int, required=False, default=3)
     parser.add_argument('--num_workers', type=int, required=False, default=16)
 
     # for train

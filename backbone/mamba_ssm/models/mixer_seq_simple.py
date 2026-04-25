@@ -8,12 +8,12 @@ import torch
 import torch.nn as nn
 from mamba_ssm.modules.block import Block
 from mamba_ssm.modules.mlp import GatedMLP
-# try:
-#     from mamba_ssm.modules.mamba2 import Mamba2
-# except ImportError:
+try:
+    from mamba_ssm.modules.mamba2 import Mamba2
+except ImportError:
 
-#     from ..modules.mamba2 import Mamba2
-from ..modules.mamba2_mci import Mamba2_MCI as Mamba2
+    from ..modules.mamba2 import Mamba2
+# from ..modules.mamba2_mci import Mamba2_MCI as Mamba2
 from utils.misc import ObjDict
 from ..custom.order import Order
 from ..modules.mha import MHA

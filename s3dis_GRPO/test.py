@@ -13,7 +13,7 @@ from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 
-from backbone.model import SegSemHead, PointMC
+from backbone.model import SegSemHead_GRPO, PointMC
 from backbone.camera_outside import merge_cam_points
 from s3dis.configs import model_configs
 from s3dis.dataset_base import S3DIS, s3dis_test_collate_fn
@@ -131,7 +131,7 @@ def main(cfg):
         alpha=cfg.alpha,
     ).to('cuda')
 
-    model = SegSemHead(
+    model = SegSemHead_GRPO(
         backbone=backbone,
         num_classes=cfg.model_cfg.num_classes,
         bn_momentum=cfg.model_cfg.bn_momentum,

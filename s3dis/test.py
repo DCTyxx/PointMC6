@@ -249,14 +249,14 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser('s3dis testing')
     # for prepare
     parser.add_argument('--exp', type=str, required=False, default='s3dis')
-    parser.add_argument('--ckpt', type=str, required=False, default='/home/xxyu/project/PointMC5-PointCHR/exp/s3dis-001-l-5-without_dist_add_curvature_the_best/best_small.ckpt')
+    parser.add_argument('--ckpt', type=str, required=False, default='/home/xxyu/project/PointMC5-PointCHR/exp/s3dis-001-l-5-without_dist_add_curvature_the_best/best.ckpt')
     parser.add_argument('--seed', type=int, required=False, default=0)
     parser.add_argument('--model_size', type=str, required=False, default='l',
                         choices=['s', 'l', 'c'])
 
     # for dataset
     parser.add_argument('--dataset', type=str, required=False, default='/mnt/data/0/xxyu/data/s3dis')
-    parser.add_argument('--test_loop', type=int, required=False, default=1)
+    parser.add_argument('--test_loop', type=int, required=False, default=6)
     parser.add_argument('--test_area', type=str, required=False, default='5')
     parser.add_argument('--batch_size', type=int, required=False, default=1)
     parser.add_argument('--num_workers', type=int, required=False, default=16)

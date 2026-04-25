@@ -95,7 +95,7 @@ class S3DIS(Dataset):
         rotmat = torch.tensor([[cos, sin, 0], [-sin, cos, 0], [0, 0, 1]])
         rotmat *= random.uniform(0.8, 1.2)
         xyz = xyz @ rotmat
-        xyz += torch.empty_like(xyz).normal_(std=0.005)
+        xyz += torch.empty_like(xyz).normal_(std=0.01)
         xyz -= xyz.min(dim=0)[0]
 
 

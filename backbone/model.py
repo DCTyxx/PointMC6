@@ -470,6 +470,54 @@ class SegSemHead(nn.Module):
         #     return self.head(f), feature, curv_factor
         
         return self.head(f)
+    
+
+class SegSemHead_GRPO(nn.Module):
+    def __init__(self,
+                 backbone: PointMC,
+                 num_classes=13,
+                 bn_momentum=0.02,
+                 save_middle=False,
+                 **kwargs
+                 ):
+        super().__init__()
+        self.backbone = backbone
+        self.save_middle = save_middle
+
+        self.ce = HyperbolicCurvature(
+            in_channels=backbone.head_channels,
+            c=1.0,          # |K|，一般 1 就够了
+            alpha=1.0,      # 控制曲率外推强度
+            gamma=2.0,      # 控制对长尾的敏感度
+            normalize_method="batch_max",  # 按 batch 最大值归一化
+        )
+
+        self.head = nn.Sequential(
+            nn.BatchNorm1d(backbone.head_channels, momentum=bn_momentum),
+            nn.GELU(),
+            nn.Linear(backbone.head_channels, num_classes),
+        )
+
+        self.apply(self.__init_weights)
+
+    def __init_weights(self, m):
+        if isinstance(m, nn.Linear):
+            trunc_normal_(m.weight, std=.02)
+            if isinstance(m, nn.Linear) and m.bias is not None:
+                nn.init.constant_(m.bias, 0)
+
+    def forward(self, cam_points: CameraPoints):
+        p = cam_points.p
+        f = cam_points.f
+        f_cam = cam_points.f_cam
+        curvature = cam_points.curvature
+        f, diff = self.backbone(p, f, f_cam, cam_points)
+
+        z_curv, curv_factor = self.ce(f.unsqueeze(0), curvature.unsqueeze(0))
+        f = z_curv.squeeze(0)
+
+        return self.head(f)
+
 
 
 class SegPartHead(nn.Module):
