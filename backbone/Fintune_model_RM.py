@@ -95,7 +95,8 @@ class GRPOModel(nn.Module):
         """前向传播接口，返回当前模型的 Logits"""
         return self._forward(self.model, cam_points)
     
-    
+
+
     def compute_loss(self, cam_points, target, ignore_index):
         valid_mask = target != ignore_index
 
@@ -103,8 +104,6 @@ class GRPOModel(nn.Module):
             self.old_model.eval()
             cam_points_old = copy.deepcopy(cam_points)
             old_logits = self._forward(self.old_model, cam_points_old)
-            old_logits = torch.nan_to_num(old_logits, nan=0.0, posinf=1e4, neginf=-1e4)
-
             old_probs = F.softmax(old_logits, dim=-1)
             advantages = compute_advantages(
                 old_probs,
@@ -115,37 +114,24 @@ class GRPOModel(nn.Module):
             old_logps = F.log_softmax(old_logits, dim=-1)
 
         pred = self._forward(self.model, cam_points)
-        pred = torch.nan_to_num(pred, nan=0.0, posinf=1e4, neginf=-1e4)
-
-        ce_loss = F.cross_entropy(
-            pred,
-            target,
-            ignore_index=ignore_index,
-        )
-
+        ce_loss = F.cross_entropy(pred, target, ignore_index=ignore_index)
         logps = F.log_softmax(pred, dim=-1)
 
         log_ratio = logps - old_logps
         log_ratio = torch.clamp(log_ratio, -3.0, 3.0)
         ratio = torch.exp(log_ratio)
 
-        ratio_clip = torch.clamp(
-            ratio,
-            1.0 - self.epsilon,
-            1.0 + self.epsilon,
-        )
+        ratio_clip = torch.clamp(ratio, 1.0 - self.epsilon, 1.0 + self.epsilon)
 
         surr1 = ratio * advantages
         surr2 = ratio_clip * advantages
 
-        per_point_loss = -torch.min(surr1, surr2).sum(dim=-1)
+        # 关键修改：乘以 old_probs 求解析期望
+        per_point_loss = -(old_probs * torch.min(surr1, surr2)).sum(dim=-1)
 
         if valid_mask.any():
             grpo_loss = per_point_loss[valid_mask].mean()
         else:
             grpo_loss = pred.sum() * 0.0
-
-        # total_loss = ce_loss + self.grpo_weight * grpo_loss
-        # return total_loss, pred
 
         return ce_loss + self.grpo_weight * grpo_loss, pred

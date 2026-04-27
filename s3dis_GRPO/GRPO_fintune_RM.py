@@ -47,9 +47,35 @@ def prepare_exp(cfg):
 
     os.makedirs(cfg.exp_dir, exist_ok=True)
     setup_logger_dist(cfg.log_path, 0, name=cfg.exp_name)
-    backup_project(cfg.exp_dir, folders_to_save=['backbone', 's3dis'])
+    backup_project(cfg.exp_dir, folders_to_save=['backbone', 's3dis_GRPO'])
 
+def get_grpo_weight(cfg, epoch):
+    """
+    Piecewise GRPO schedule.
 
+    Before grpo_start_epoch:
+        grpo_weight = 0, only CE is used.
+
+    From grpo_start_epoch:
+        linearly warm up GRPO weight.
+
+    After warmup:
+        grpo_weight = cfg.grpo_weight.
+    """
+    start = int(getattr(cfg, "grpo_start_epoch", 1))
+    warmup = int(getattr(cfg, "grpo_warmup_epochs", 1))
+    max_weight = float(getattr(cfg, "grpo_weight", 0.001))
+
+    if epoch < start:
+        return 0.0
+
+    if warmup <= 0:
+        return max_weight
+
+    progress = (epoch - start + 1) / float(warmup)
+    progress = max(0.0, min(1.0, progress))
+
+    return max_weight * progress
 
 
 def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, scheduler_steps):
@@ -240,11 +266,17 @@ def main(cfg):
     if cfg.ckpt == "":
         raise ValueError("Checkpoint path is empty.")
 
-    model_dict = load_state(base_model, cfg.ckpt)
+    #model_dict = load_state(base_model, cfg.ckpt)
+    #best_epoch = model_dict["best_epoch"]
+    #best_miou = model_dict["best_miou"]
+
+    model = GRPOModel(base_model, cfg).to("cuda")
+
+    model_dict = load_state(model, cfg.ckpt)
     best_epoch = model_dict["best_epoch"]
     best_miou = model_dict["best_miou"]
 
-    model = GRPOModel(base_model, cfg).to("cuda")
+
     if hasattr(model, "sync_old_model"):
         model.sync_old_model()
 
@@ -255,9 +287,6 @@ def main(cfg):
     )
     scaler = GradScaler(enabled=cfg.use_amp)
 
-    if cfg.ckpt == '':
-        logging.warning(f'Checkpoint path is empty, quit now...')
-        return
      # 加载模型完毕
 
     start_epoch = 1
@@ -366,7 +395,7 @@ if __name__ == '__main__':
     # for prepare
     parser.add_argument('--exp', type=str, required=False, default='s3dis')
     parser.add_argument('--mode', type=str, required=False, default='finetune', choices=['train', 'finetune', 'resume', 'load_test'])
-    parser.add_argument('--ckpt', type=str, required=False, default='/home/xxyu/project/PointMC5-PointCHR/exp/s3dis-027-l-5-abla_noise_001/best.ckpt')
+    parser.add_argument('--ckpt', type=str, required=False, default='/home/xxyu/project/PointMC6/GRPO_exp/s3dis-008-l-5-test/best.ckpt')
     # TODO 这个seed应该与保存模型的seed相同
     parser.add_argument('--seed', type=int, required=False, default=np.random.randint(1, 10000))
     parser.add_argument('--model_size', type=str, required=False, default='l',
@@ -383,7 +412,7 @@ if __name__ == '__main__':
     # for train
     parser.add_argument('--epochs', type=int, required=False, default=150)
     parser.add_argument("--warmup_epochs", type=int, required=False, default=10)
-    parser.add_argument("--lr", type=float, default=1e-5)
+    parser.add_argument("--lr", type=float, default=1e-4)
     parser.add_argument("--lr_decay", type=float, required=False, default=1.)
     parser.add_argument("--decay", type=float, required=False, default=0.001)
     parser.add_argument("--ls", type=float, required=False, default=0.0)
@@ -397,7 +426,7 @@ if __name__ == '__main__':
     parser.add_argument("--add_info", type=str, required=False, default='')
     parser.add_argument("--device", type=int, required=False, default=4)
     parser.add_argument("--alpha", type=float, required=False, default=1)
-    parser.add_argument("--epsilon", type=float, default=0.1)
+    parser.add_argument("--epsilon", type=float, default=0.2)
     parser.add_argument("--grpo_weight", type=float, default=1)
     parser.add_argument("--expert_tau", type=float, default=1.0)
     parser.add_argument("--expert_iou_weight", type=float, default=0.5)
