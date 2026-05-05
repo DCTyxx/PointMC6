@@ -15,7 +15,7 @@ from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 
-from backbone.campoint.model import SegSemHead, PointMC
+from backbone.model import SegSemHead, PointMC
 from scannet_v2.configs import model_configs
 from scannet_v2.dataset import ScanNetV2, scannetv2_collate_fn
 from utils.config import EasyConfig

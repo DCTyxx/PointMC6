@@ -478,11 +478,13 @@ class SegSemHead_GRPO(nn.Module):
                  num_classes=13,
                  bn_momentum=0.02,
                  save_middle=False,
+                 whether_ce = True,
                  **kwargs
                  ):
         super().__init__()
         self.backbone = backbone
         self.save_middle = save_middle
+        self.wether_ce = whether_ce
 
         self.ce = HyperbolicCurvature(
             in_channels=backbone.head_channels,
@@ -513,9 +515,13 @@ class SegSemHead_GRPO(nn.Module):
         curvature = cam_points.curvature
         f, diff = self.backbone(p, f, f_cam, cam_points)
 
-        z_curv, curv_factor = self.ce(f.unsqueeze(0), curvature.unsqueeze(0))
-        f = z_curv.squeeze(0)
+        if self.wether_ce:
+            z_curv, curv_factor = self.ce(f.unsqueeze(0), curvature.unsqueeze(0))
+            f = z_curv.squeeze(0)
 
+        # if self.training:
+        #     return self.head(f), diff
+        
         return self.head(f)
 
 

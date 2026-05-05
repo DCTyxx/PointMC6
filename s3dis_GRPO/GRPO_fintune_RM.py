@@ -261,20 +261,21 @@ def main(cfg):
         backbone=backbone,
         num_classes=cfg.model_cfg.num_classes,
         bn_momentum=cfg.model_cfg.bn_momentum,
+        ce=cfg.ce,
     ).to("cuda")
 
     if cfg.ckpt == "":
         raise ValueError("Checkpoint path is empty.")
 
-    #model_dict = load_state(base_model, cfg.ckpt)
-    #best_epoch = model_dict["best_epoch"]
-    #best_miou = model_dict["best_miou"]
+    model_dict = load_state(base_model, cfg.ckpt)
+    best_epoch = model_dict["best_epoch"]
+    best_miou = model_dict["best_miou"]
 
     model = GRPOModel(base_model, cfg).to("cuda")
 
-    model_dict = load_state(model, cfg.ckpt)
-    best_epoch = model_dict["best_epoch"]
-    best_miou = model_dict["best_miou"]
+    # model_dict = load_state(model, cfg.ckpt)
+    # best_epoch = model_dict["best_epoch"]
+    # best_miou = model_dict["best_miou"]
 
 
     if hasattr(model, "sync_old_model"):
@@ -395,7 +396,7 @@ if __name__ == '__main__':
     # for prepare
     parser.add_argument('--exp', type=str, required=False, default='s3dis')
     parser.add_argument('--mode', type=str, required=False, default='finetune', choices=['train', 'finetune', 'resume', 'load_test'])
-    parser.add_argument('--ckpt', type=str, required=False, default='/home/xxyu/project/PointMC6/GRPO_exp/s3dis-008-l-5-test/best.ckpt')
+    parser.add_argument('--ckpt', type=str, required=False, default='/home/xxyu/project/PointMC6/exp/s3dis-019-l-5-pointmc/best.ckpt')
     # TODO 这个seed应该与保存模型的seed相同
     parser.add_argument('--seed', type=int, required=False, default=np.random.randint(1, 10000))
     parser.add_argument('--model_size', type=str, required=False, default='l',
@@ -431,6 +432,7 @@ if __name__ == '__main__':
     parser.add_argument("--expert_tau", type=float, default=1.0)
     parser.add_argument("--expert_iou_weight", type=float, default=0.5)
     parser.add_argument("--grad_clip", type=float, default=1.0)
+    parser.add_argument("--ce", action='store_true')
 
 
     args, opts = parser.parse_known_args()
