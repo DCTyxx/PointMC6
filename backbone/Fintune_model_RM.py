@@ -146,18 +146,21 @@ def compute_advantages(
     targets = targets.reshape(-1)
     valid_mask = valid_mask.reshape(-1)
 
-    # 只对有效点索引 rewards_matrix，避免 ignore_index 负数索引
+    # 只对有效标签索引 rewards_matrix，避免 ignore_index 或类别数配置错误导致越界
+    reward_classes = rewards_matrix.shape[0]
+    valid_label_mask = valid_mask & (targets >= 0) & (targets < reward_classes)
+
     r1 = torch.zeros_like(prob)
-    if valid_mask.any():
-        r1[valid_mask] = rewards_matrix[targets[valid_mask].long()]  # [N_valid, C]
+    if valid_label_mask.any():
+        r1[valid_label_mask] = rewards_matrix[targets[valid_label_mask].long()]  # [N_valid, C]
 
     r2 = -prob # [BL, C] [cite: 614]
 
     r3 = 0.0
     if (confusion_prior is not None) and (confusion_gamma > 0):
         conf = torch.zeros_like(prob)
-        if valid_mask.any():
-            conf[valid_mask] = confusion_prior[targets[valid_mask].long()]
+        if valid_label_mask.any():
+            conf[valid_label_mask] = confusion_prior[targets[valid_label_mask].long()]
         r3 = -float(confusion_gamma) * conf
 
     total_reward = r1 + r2 + r3 # [BL, C] [cite: 646]
@@ -166,21 +169,21 @@ def compute_advantages(
     advantages = torch.zeros_like(total_reward) # [BL, C]
     
     # 3. 仅对有效点进行组内归一化计算 [cite: 522]
-    if valid_mask.any():
-        valid_rewards = total_reward[valid_mask] # [N_valid, C]
+    if valid_label_mask.any():
+        valid_rewards = total_reward[valid_label_mask] # [N_valid, C]
         
         # 在类别维度(dim=1)计算每个有效点的组内统计量
         mean_r = valid_rewards.mean(dim=1, keepdim=True) # [N_valid, 1]
         std_r = valid_rewards.std(dim=1, keepdim=True)   # [N_valid, 1]
         
         # 计算相对优势 [cite: 327, 522]
-        advantages[valid_mask] = (valid_rewards - mean_r) / (std_r + 1e-6)
+        advantages[valid_label_mask] = (valid_rewards - mean_r) / (std_r + 1e-6)
 
         # Apply dynamic class weights after normalization so the per-class scale
         # is not canceled by the within-point z-score.
         if class_weights is not None:
-            w = class_weights[targets[valid_mask].long()].to(device=prob.device, dtype=prob.dtype)
-            advantages[valid_mask] = advantages[valid_mask] * w.unsqueeze(1)
+            w = class_weights[targets[valid_label_mask].long()].to(device=prob.device, dtype=prob.dtype)
+            advantages[valid_label_mask] = advantages[valid_label_mask] * w.unsqueeze(1)
         
     return advantages # 被忽略点的优势值为 0，不会产生梯度
 
@@ -202,7 +205,7 @@ class GRPOModel(nn.Module):
         
         # 参数配置 [cite: 405]
         self.epsilon = getattr(args, 'epsilon', 0.2)
-        self.class_num = getattr(args, 'class_num', 13)
+        self.class_num = int(getattr(args, 'class_num', getattr(args, 'num_classes', 13)))
         self.grpo_weight = getattr(args, 'grpo_weight', 0.05)
         self.ignore_index = getattr(args, 'ignore_index', -100)
 

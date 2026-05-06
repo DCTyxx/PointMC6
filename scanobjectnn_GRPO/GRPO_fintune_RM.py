@@ -58,8 +58,8 @@ def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, schedul
     steps_per_epoch = len(train_loader)
     for idx, cam_points in pbar:
 
-        # scheduler.step(scheduler_steps)
-        # scheduler_steps += 1
+        scheduler.step(scheduler_steps)
+        scheduler_steps += 1
         cam_points.to_cuda(non_blocking=True)
         target = cam_points.y
 
@@ -199,6 +199,7 @@ def main(cfg):
     
     model_dict = load_state(base_model, cfg.ckpt)
     best_epoch = model_dict["best_epoch"]
+    best_accs = model_dict.get("best_accs", 0.0)
 
     model = GRPOModel(base_model, cfg).to("cuda")
 
@@ -215,16 +216,16 @@ def main(cfg):
      # 加载模型完毕
 
     start_epoch = 1
-    logging.info(f"Finetune model from {cfg.ckpt}, best_epoch={best_epoch}, start_epoch={start_epoch}")
+    logging.info(f"Finetune model from {cfg.ckpt}, best_accs={best_accs:.4f}, best_epoch={best_epoch}, start_epoch={start_epoch}")
 
 
     steps_per_epoch = len(train_loader)
     scheduler_steps = steps_per_epoch * (start_epoch - 1)
-    # scheduler = CosineLRScheduler(optimizer,
-    #                               t_initial=cfg.epochs * steps_per_epoch,
-    #                               lr_min=cfg.lr / 100,
-    #                               cycle_decay=cfg.lr_decay)
-    scheduler = None
+    scheduler = CosineLRScheduler(optimizer,
+                                  t_initial=cfg.epochs * steps_per_epoch,
+                                  lr_min=cfg.lr / 100,
+                                  cycle_decay=cfg.lr_decay)
+    # scheduler = None
 
     val_macc, val_accs = 0., 0.
     macc_when_best = 0.
@@ -310,7 +311,7 @@ if __name__ == '__main__':
     # for prepare
     parser.add_argument('--exp', type=str, required=False, default='scanobjectnn')
     parser.add_argument('--mode', type=str, required=False, default='finetune', choices=['train', 'finetune', 'resume'])
-    parser.add_argument('--ckpt', type=str, required=False, default='/home/xxyu/project/PointMC6/exp/scanobjectnn-017-l-0.05-origin-4-GRPO_ckpr/best_9024.ckpt')
+    parser.add_argument('--ckpt', type=str, required=False, default='/home/xxyu/project/PointMC6/exp/scanobjectnn-018-l-0.05-origin-5-GRPO_ckpt/best_8277.ckpt')
     parser.add_argument('--seed', type=int, required=False, default=np.random.randint(1, 10000))
     parser.add_argument('--model_size', type=str, required=False, default='l',
                         choices=['l'])

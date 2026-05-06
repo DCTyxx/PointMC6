@@ -348,8 +348,8 @@ if __name__ == '__main__':
 
     parser.add_argument("--add_info", type=str, required=True, default='')
     parser.add_argument("--device", type=int, required=False, default=0)
-
     parser.add_argument("--alpha", type=float, required=False, default=1)
+    parser.add_argument("--ce", action='store_true')
 
     args, opts = parser.parse_known_args()
     cfg = EasyConfig()

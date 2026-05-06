@@ -422,19 +422,22 @@ class SegSemHead(nn.Module):
                  num_classes=13,
                  bn_momentum=0.02,
                  save_middle=False,
+                 ce = True,
                  **kwargs
                  ):
         super().__init__()
         self.backbone = backbone
         self.save_middle = save_middle
+        self.whether_ce = ce    
 
-        self.ce = HyperbolicCurvature(
-            in_channels=backbone.head_channels,
-            c=1.0,          # |K|，一般 1 就够了
-            alpha=1.0,      # 控制曲率外推强度
-            gamma=2.0,      # 控制对长尾的敏感度
-            normalize_method="batch_max",  # 按 batch 最大值归一化
-        )
+        if self.whether_ce:
+            self.ce = HyperbolicCurvature(
+                in_channels=backbone.head_channels,
+                c=1.0,          # |K|，一般 1 就够了
+                alpha=1.0,      # 控制曲率外推强度
+                gamma=2.0,      # 控制对长尾的敏感度
+                normalize_method="batch_max",  # 按 batch 最大值归一化
+            )
 
         self.head = nn.Sequential(
             nn.BatchNorm1d(backbone.head_channels, momentum=bn_momentum),
@@ -457,18 +460,12 @@ class SegSemHead(nn.Module):
         curvature = cam_points.curvature
         f, diff = self.backbone(p, f, f_cam, cam_points)
 
-        z_curv, curv_factor = self.ce(f.unsqueeze(0), curvature.unsqueeze(0))
-        f = z_curv.squeeze(0)
+        if self.whether_ce:
+            z_curv, curv_factor = self.ce(f.unsqueeze(0), curvature.unsqueeze(0))
+            f = z_curv.squeeze(0)
 
         if self.training:
             return self.head(f), diff
-        # if self.save_middle:
-        #     # 记录f 以及 对应的 curvature
-        #     feature = {'feature': f.detach().cpu().numpy().squeeze(),
-        #                'curvature': curvature.detach().cpu().numpy().squeeze(),
-        #                }
-        #     return self.head(f), feature, curv_factor
-        
         return self.head(f)
     
 

@@ -723,8 +723,6 @@ def merge_cam_points(cam_points_list, up_sample=True, detect_set=False, inverse=
         idx_group = cam_points.idx_group # 每一层的group
         idx_group_small = cam_points.idx_group_small # 每一层的small group
         
-        
-        
         pts = []
 
         for layer_idx in range(n_layers):

@@ -313,7 +313,7 @@ if __name__ == '__main__':
     parser.add_argument("--lr_decay", type=float, required=False, default=1.)
     parser.add_argument("--decay", type=float, required=False, default=0.05)
     parser.add_argument("--ls", type=float, required=False, default=0.2)
-    parser.add_argument("--no_amp", action='store_true') 
+    parser.add_argument("--no_amp", action='store_true')
 
     # for validate
     parser.add_argument('--val_freq', type=int, required=False, default=1)
