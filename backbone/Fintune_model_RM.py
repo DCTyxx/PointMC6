@@ -4,6 +4,115 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import io
+from typing import Optional
+
+
+class RewardWeightRegistry(nn.Module):
+    """Maintain EMA stats for class confusion + low-margin correct predictions.
+
+    This registry is used to dynamically re-weight rewards/advantages:
+    - Hard classes (high mis-rate or many low-margin correct) get larger weights.
+    - Common confusions (true -> predicted) can be penalized via a prior matrix.
+    """
+
+    def __init__(
+        self,
+        class_num: int,
+        *,
+        decay: float = 0.99,
+        margin_threshold: float = 0.05,
+        uncertain_weight: float = 1.0,
+        alpha: float = 1.0,
+        min_weight: float = 0.5,
+        max_weight: float = 2.0,
+        eps: float = 1e-6,
+    ):
+        super().__init__()
+        self.class_num = int(class_num)
+        self.decay = float(decay)
+        self.margin_threshold = float(margin_threshold)
+        self.uncertain_weight = float(uncertain_weight)
+        self.alpha = float(alpha)
+        self.min_weight = float(min_weight)
+        self.max_weight = float(max_weight)
+        self.eps = float(eps)
+
+        self.register_buffer("ema_total", torch.zeros(self.class_num, dtype=torch.float32))
+        self.register_buffer("ema_uncertain", torch.zeros(self.class_num, dtype=torch.float32))
+        self.register_buffer("ema_confusion", torch.zeros(self.class_num, self.class_num, dtype=torch.float32))
+        self.register_buffer("steps", torch.zeros((), dtype=torch.long))
+
+    @torch.no_grad()
+    def update(self, prob: torch.Tensor, targets: torch.Tensor, valid_mask: torch.Tensor):
+        """Update EMA statistics based on a batch.
+
+        prob: [N, C]
+        targets: [N]
+        valid_mask: [N] bool
+        """
+        if prob.numel() == 0:
+            return
+
+        targets = targets.reshape(-1)
+        valid_mask = valid_mask.reshape(-1)
+
+        # Ensure shapes
+        if prob.dim() != 2:
+            prob = prob.reshape(-1, prob.shape[-1])
+
+        # Filter valid label indices (ignore_index etc.)
+        valid = valid_mask & (targets >= 0) & (targets < self.class_num)
+        if not valid.any():
+            return
+
+        prob_v = prob[valid]
+        t = targets[valid].long()
+
+        pred = prob_v.argmax(dim=-1)
+        top2 = torch.topk(prob_v, k=2, dim=-1).values
+        margin = top2[:, 0] - top2[:, 1]
+
+        correct = pred.eq(t)
+        wrong = ~correct
+        uncertain = correct & (margin < self.margin_threshold)
+
+        total_count = torch.bincount(t, minlength=self.class_num).to(torch.float32)
+        uncertain_count = torch.bincount(t[uncertain], minlength=self.class_num).to(torch.float32)
+
+        if wrong.any():
+            pair_index = t[wrong] * self.class_num + pred[wrong]
+            conf_count = torch.bincount(pair_index, minlength=self.class_num * self.class_num)
+            conf_count = conf_count.reshape(self.class_num, self.class_num).to(torch.float32)
+            # safety: confusion only counts wrong predictions, but keep diagonal strictly 0
+            conf_count.fill_diagonal_(0)
+        else:
+            conf_count = torch.zeros((self.class_num, self.class_num), device=prob.device, dtype=torch.float32)
+
+        d = self.decay
+        m = 1.0 - d
+        self.ema_total.mul_(d).add_(total_count.to(self.ema_total.device) * m)
+        self.ema_uncertain.mul_(d).add_(uncertain_count.to(self.ema_uncertain.device) * m)
+        self.ema_confusion.mul_(d).add_(conf_count.to(self.ema_confusion.device) * m)
+        self.steps.add_(1)
+
+    @torch.no_grad()
+    def class_weights(self) -> torch.Tensor:
+        """Return per-class weights (shape [C]) derived from EMA stats."""
+        denom = self.ema_total + self.eps
+        mis_rate = self.ema_confusion.sum(dim=1) / denom
+        uncertain_rate = self.ema_uncertain / denom
+        score = mis_rate + self.uncertain_weight * uncertain_rate
+
+        # z-score then exp to keep weights positive and smooth.
+        z = (score - score.mean()) / (score.std() + self.eps)
+        w = torch.exp(self.alpha * z)
+        return w.clamp(self.min_weight, self.max_weight)
+
+    @torch.no_grad()
+    def confusion_prior(self) -> torch.Tensor:
+        """Row-normalized confusion matrix prior P(pred | true, wrong). Shape [C, C]."""
+        row_sum = self.ema_confusion.sum(dim=1, keepdim=True) + self.eps
+        return self.ema_confusion / row_sum
 
 
 def accuracy_reward(targets, rewards):
@@ -15,7 +124,17 @@ def clustering_reward(prob):
     return -prob # 直接返回，不需要 reshape，保持 [BL, C]
 
 
-def compute_advantages(prob, targets, rewards_matrix, valid_mask):
+def compute_advantages(
+    prob,
+    targets,
+    rewards_matrix,
+    valid_mask,
+    *,
+    class_weights: Optional[torch.Tensor] = None,
+    confusion_prior: Optional[torch.Tensor] = None,
+    confusion_gamma: float = 0.0,
+    weight_clustering: bool = False,
+):
     """
     prob: [BL, C] - 概率分布
     targets: [BL] - 真实标签
@@ -24,9 +143,24 @@ def compute_advantages(prob, targets, rewards_matrix, valid_mask):
     """
     # 1. 计算所有点的基础奖励 [cite: 646]
     # Accuracy Reward (r1) + Uniformity Reward (r2)
-    r1 = rewards_matrix[targets.long()] # [BL, C]
+    targets = targets.reshape(-1)
+    valid_mask = valid_mask.reshape(-1)
+
+    # 只对有效点索引 rewards_matrix，避免 ignore_index 负数索引
+    r1 = torch.zeros_like(prob)
+    if valid_mask.any():
+        r1[valid_mask] = rewards_matrix[targets[valid_mask].long()]  # [N_valid, C]
+
     r2 = -prob # [BL, C] [cite: 614]
-    total_reward = r1 + r2 # [BL, C] [cite: 646]
+
+    r3 = 0.0
+    if (confusion_prior is not None) and (confusion_gamma > 0):
+        conf = torch.zeros_like(prob)
+        if valid_mask.any():
+            conf[valid_mask] = confusion_prior[targets[valid_mask].long()]
+        r3 = -float(confusion_gamma) * conf
+
+    total_reward = r1 + r2 + r3 # [BL, C] [cite: 646]
     
     # 2. 初始化优势矩阵为 0
     advantages = torch.zeros_like(total_reward) # [BL, C]
@@ -41,6 +175,12 @@ def compute_advantages(prob, targets, rewards_matrix, valid_mask):
         
         # 计算相对优势 [cite: 327, 522]
         advantages[valid_mask] = (valid_rewards - mean_r) / (std_r + 1e-6)
+
+        # Apply dynamic class weights after normalization so the per-class scale
+        # is not canceled by the within-point z-score.
+        if class_weights is not None:
+            w = class_weights[targets[valid_mask].long()].to(device=prob.device, dtype=prob.dtype)
+            advantages[valid_mask] = advantages[valid_mask] * w.unsqueeze(1)
         
     return advantages # 被忽略点的优势值为 0，不会产生梯度
 
@@ -65,6 +205,30 @@ class GRPOModel(nn.Module):
         self.class_num = getattr(args, 'class_num', 13)
         self.grpo_weight = getattr(args, 'grpo_weight', 0.05)
         self.ignore_index = getattr(args, 'ignore_index', -100)
+
+        # Dynamic reward re-weighting (opt-in)
+        self.use_dynamic_reward_weight = bool(getattr(args, 'use_dynamic_reward_weight', False))
+        self.reward_weight_decay = float(getattr(args, 'reward_weight_decay', 0.99))
+        self.reward_margin_threshold = float(getattr(args, 'reward_margin_threshold', 0.05))
+        self.reward_uncertain_weight = float(getattr(args, 'reward_uncertain_weight', 1.0))
+        self.reward_weight_alpha = float(getattr(args, 'reward_weight_alpha', 1.0))
+        self.reward_weight_min = float(getattr(args, 'reward_weight_min', 0.5))
+        self.reward_weight_max = float(getattr(args, 'reward_weight_max', 2.0))
+        self.confusion_gamma = float(getattr(args, 'confusion_gamma', 1.0))
+        self.weight_clustering = bool(getattr(args, 'weight_clustering', False))
+
+        if self.use_dynamic_reward_weight:
+            self.reward_registry = RewardWeightRegistry(
+                self.class_num,
+                decay=self.reward_weight_decay,
+                margin_threshold=self.reward_margin_threshold,
+                uncertain_weight=self.reward_uncertain_weight,
+                alpha=self.reward_weight_alpha,
+                min_weight=self.reward_weight_min,
+                max_weight=self.reward_weight_max,
+            )
+        else:
+            self.reward_registry = None
 
         # 确保旧模型参数固定 [cite: 356, 690]
         for p in self.old_model.parameters(): p.requires_grad = False
@@ -105,11 +269,23 @@ class GRPOModel(nn.Module):
             cam_points_old = copy.deepcopy(cam_points)
             old_logits = self._forward(self.old_model, cam_points_old)
             old_probs = F.softmax(old_logits, dim=-1)
+
+            class_weights = None
+            confusion_prior = None
+            if self.reward_registry is not None:
+                self.reward_registry.update(old_probs, target, valid_mask)
+                class_weights = self.reward_registry.class_weights()
+                confusion_prior = self.reward_registry.confusion_prior()
+
             advantages = compute_advantages(
                 old_probs,
                 target,
                 self.rewards,
                 valid_mask,
+                class_weights=class_weights,
+                confusion_prior=confusion_prior,
+                confusion_gamma=self.confusion_gamma,
+                weight_clustering=self.weight_clustering,
             )
             old_logps = F.log_softmax(old_logits, dim=-1)
 

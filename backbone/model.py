@@ -595,23 +595,24 @@ class ClsHead(nn.Module):
                  num_classes=13,
                  bn_momentum=0.1,
                  cls_type='mean_max',
-                 global_max_curv = 0.33,
+                 ce = True,
                  **kwargs
                  ):
         super().__init__()
         self.backbone = backbone
         self.num_classes = num_classes
         self.cls_type = cls_type
+        self.whether_ce = ce
         assert cls_type in ['mean_max', 'max', 'mean']
 
-        self.ce = HyperbolicCurvature(
-            in_channels=backbone.channel_list[-1],
-            c=1.0,          # |K|，一般 1 就够了
-            alpha=1.0,      # 控制曲率外推强度
-            gamma=2.0,      # 控制对长尾的敏感度
-            normalize_method="batch_max",  # 按 batch 最大值归一化 "batch_max" / "global_max" / "none" / "linear" / "log"
-            global_max_curv = global_max_curv,
-        )
+        if self.whether_ce:
+            self.ce = HyperbolicCurvature(
+                in_channels=backbone.channel_list[-1],
+                c=1.0,          # |K|，一般 1 就够了
+                alpha=1.0,      # 控制曲率外推强度
+                gamma=2.0,      # 控制对长尾的敏感度
+                normalize_method="batch_max",  # 按 batch 最大值归一化 "batch_max" / "global_max" / "none" / "linear" / "log"
+            )
 
         self.proj = nn.Sequential(
             nn.BatchNorm1d(backbone.channel_list[-1], momentum=bn_momentum),
@@ -656,8 +657,9 @@ class ClsHead(nn.Module):
 
         f, diff = self.backbone(p, f, f_cam, cam_points)
 
-        # z_curv,curv_factor = self.ce(f.unsqueeze(0), curvature.unsqueeze(0))
-        # f = z_curv.squeeze(0)
+        if self.whether_ce:
+            z_curv,curv_factor = self.ce(f.unsqueeze(0), curvature.unsqueeze(0))
+            f = z_curv.squeeze(0)
 
         f = self.proj(f)
         f = f.view(cam_points.batch_size, -1, self.backbone.head_channels)
@@ -666,4 +668,84 @@ class ClsHead(nn.Module):
         f = f.view(-1, self.num_classes)
         if self.training:
             return f, diff
+        return f
+
+
+class ClsHead_GRPO(nn.Module):
+    def __init__(self,
+                 backbone: PointMC,
+                 num_classes=13,
+                 bn_momentum=0.1,
+                 cls_type='mean_max',
+                 ce = True,
+                 **kwargs
+                 ):
+        super().__init__()
+        self.backbone = backbone
+        self.num_classes = num_classes
+        self.cls_type = cls_type
+        self.whether_ce = ce
+        assert cls_type in ['mean_max', 'max', 'mean']
+
+        if self.whether_ce:
+            self.ce = HyperbolicCurvature(
+                in_channels=backbone.channel_list[-1],
+                c=1.0,          # |K|，一般 1 就够了
+                alpha=1.0,      # 控制曲率外推强度
+                gamma=2.0,      # 控制对长尾的敏感度
+                normalize_method="batch_max",  # 按 batch 最大值归一化 "batch_max" / "global_max" / "none" / "linear" / "log"
+            )
+
+        self.proj = nn.Sequential(
+            nn.BatchNorm1d(backbone.channel_list[-1], momentum=bn_momentum),
+            nn.Linear(backbone.channel_list[-1], backbone.head_channels),
+            nn.GELU(),
+        )
+
+        self.head = nn.Sequential(
+            nn.Linear(backbone.head_channels, 512, bias=False),
+            nn.BatchNorm1d(512, momentum=bn_momentum),
+            nn.GELU(),
+            nn.Linear(512, 256, bias=False),
+            nn.BatchNorm1d(256, momentum=bn_momentum),
+            nn.GELU(),
+            nn.Dropout(.5),
+            nn.Linear(256, num_classes)
+        )
+
+        self.apply(self.__init_weights)
+
+    def __init_weights(self, m):
+        if isinstance(m, nn.Linear):
+            trunc_normal_(m.weight, std=.02)
+            if isinstance(m, nn.Linear) and m.bias is not None:
+                nn.init.constant_(m.bias, 0)
+
+    def __get_cls(self, f):
+        if self.cls_type == 'mean_max':
+            return f.max(1)[0] + f.mean(1)[0]
+        elif self.cls_type == 'max':
+            return f.max(1)[0]
+        elif self.cls_type == 'mean':
+            return f.mean(1)[0]
+        else:
+            return f.max(1)[0] + f.mean(1)[0]
+
+    def forward(self, cam_points: CameraPoints):
+        p = cam_points.p # 3D点
+        f = cam_points.f # 特征
+        f_cam = cam_points.f_cam # 相机看到的内容
+        curvature = cam_points.curvature
+
+        f, diff = self.backbone(p, f, f_cam, cam_points)
+
+        if self.whether_ce:
+            z_curv,curv_factor = self.ce(f.unsqueeze(0), curvature.unsqueeze(0))
+            f = z_curv.squeeze(0)
+
+        f = self.proj(f)
+        f = f.view(cam_points.batch_size, -1, self.backbone.head_channels)
+        f = self.__get_cls(f).squeeze(1)
+        f = self.head(f)
+        f = f.view(-1, self.num_classes)
         return f

@@ -90,7 +90,6 @@ def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, schedul
     loss_meter = AverageMeter()
     diff_meter = AverageMeter()
     skipped_steps = 0
-    steps_per_epoch = len(train_loader)
 
     for idx, cam_points in pbar:
         # scheduler.step(scheduler_steps)
@@ -433,6 +432,17 @@ if __name__ == '__main__':
     parser.add_argument("--expert_iou_weight", type=float, default=0.5)
     parser.add_argument("--grad_clip", type=float, default=1.0)
     parser.add_argument("--ce", action='store_true')
+
+    # dynamic reward re-weighting (confusion + low-margin correct)
+    parser.add_argument("--use_dynamic_reward_weight", action="store_true")
+    parser.add_argument("--reward_weight_decay", type=float, default=0.4)
+    parser.add_argument("--reward_margin_threshold", type=float, default=0.05)
+    parser.add_argument("--reward_uncertain_weight", type=float, default=1.0)
+    parser.add_argument("--reward_weight_alpha", type=float, default=1.0)
+    parser.add_argument("--reward_weight_min", type=float, default=0.5)
+    parser.add_argument("--reward_weight_max", type=float, default=2.0)
+    parser.add_argument("--confusion_gamma", type=float, default=1.0)
+    parser.add_argument("--weight_clustering", action="store_true")
 
 
     args, opts = parser.parse_known_args()
