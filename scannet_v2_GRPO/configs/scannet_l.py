@@ -10,9 +10,9 @@ class ScanNetV2Config(EasyConfig):
     def __init__(self):
         super().__init__()
         self.name = 'ScanNetV2Config'
-        self.k = [24, 24, 24, 24]
-        self.grid_size = [0.04, 0.08, 0.16]
-        self.voxel_max = 64000
+        self.k = [24, 24, 24, 24, 24]
+        self.grid_size = [0.04, 0.08, 0.16, 0.32]
+        self.voxel_max = 80000
         self.cam_opts = CameraOptions.default(n_cameras=64)
         self.alpha = 0.1
         if self.alpha == 0:
@@ -23,9 +23,9 @@ class ScanNetV2WarmupConfig(EasyConfig):
     def __init__(self):
         super().__init__()
         self.name = 'ScanNetV2WarmupConfig'
-        self.k = [24, 24, 24, 24]
-        self.grid_size = [0.04, 0.08, 0.16]
-        self.voxel_max = 64000
+        self.k = [24, 24, 24, 24, 24]
+        self.grid_size = [0.04, 0.08, 0.16, 0.32]
+        self.voxel_max = 80000
         self.cam_opts = CameraOptions.default(n_cameras=64)
         self.alpha = 0.1
         if self.alpha == 0:
@@ -44,10 +44,10 @@ class ModelConfig(EasyConfig):
         backbone_cfg = EasyConfig()
         backbone_cfg.name = 'CamPointModelConfig'
         backbone_cfg.in_channels = 7
-        backbone_cfg.channel_list = [128, 256, 384, 512]
+        backbone_cfg.channel_list = [64, 128, 256, 384, 512]
         backbone_cfg.head_channels = 384
-        backbone_cfg.mamba_blocks = [1, 1, 1, 1]
-        backbone_cfg.res_blocks = [4, 4, 8, 4]
+        backbone_cfg.mamba_blocks = [1, 1, 1, 1, 1]
+        backbone_cfg.res_blocks = [4, 4, 4, 8, 4]
         backbone_cfg.mlp_ratio = 2.
         backbone_cfg.bn_momentum = self.bn_momentum
         drop_rates = torch.linspace(0., drop_path, sum(backbone_cfg.res_blocks)).split(backbone_cfg.res_blocks)
@@ -57,6 +57,6 @@ class ModelConfig(EasyConfig):
         backbone_cfg.hybrid_args = {'hybrid': False}  # whether hybrid mha, {'hybrid': True, 'type': 'post', 'ratio': 0.5}
         backbone_cfg.cam_opts = self.train_cfg.cam_opts
         backbone_cfg.diff_factor = 60.
-        backbone_cfg.diff_std = [1.6, 2.5, 5, 10]
+        backbone_cfg.diff_std = [1.6, 2.5, 5, 10, 20]
         # backbone_cfg.diff_std = None
         self.backbone_cfg = backbone_cfg

@@ -199,12 +199,16 @@ def main(cfg):
         task_type='segsem',
         alpha=cfg.alpha,
     ).to('cuda')
+
+    
     model = SegSemHead(
         backbone=backbone,
         num_classes=cfg.model_cfg.num_classes,
         bn_momentum=cfg.model_cfg.bn_momentum,
         ce=cfg.ce,
     ).to('cuda')
+
+
     model_size, trainable_model_size = cal_model_params(model)
     logging.info('Number of params: %.4f M' % (model_size / 1e6))
     logging.info('Number of trainable params: %.4f M' % (trainable_model_size / 1e6))
