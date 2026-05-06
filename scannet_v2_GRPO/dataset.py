@@ -279,8 +279,7 @@ class ScanNetV2(Dataset):
         cam_helper = CameraHelper(self.cam_opts, batch_size=self.batch_size, device=xyz.device)
         cam_helper.projects(xyz)
         cam_helper.cam_points.__update_attr__('p', xyz)
-        cam_helper.cam_points = make_cam_points(cam_helper.cam_points, self.k, self.grid_size,
-                                                None, up_sample=True, alpha=self.alpha, serialize=self.serialize, order_list=self.order_list, hwd=self.hwd)
+        cam_helper.cam_points = make_cam_points(cam_helper.cam_points, self.k, self.grid_size, up_sample=True, alpha=self.alpha)
         cam_helper.cam_points.__update_attr__('f', feature)
         cam_helper.cam_points.__update_attr__('y', lbl)
         cam_helper.cam_points.__update_attr__('rgb', rgb)
