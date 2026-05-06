@@ -323,7 +323,7 @@ if __name__ == '__main__':
                         choices=['s', 'l', 'c'])
 
     # for dataset
-    parser.add_argument('--dataset', type=str, required=False, default='/mnt/data/0/xxyu/data/scannetv2')
+    parser.add_argument('--dataset', type=str, required=False, default='data/scannetv2')
     parser.add_argument('--train_loop', type=int, required=False, default=10)
     parser.add_argument('--val_loop', type=int, required=False, default=1)
     parser.add_argument('--batch_size', type=int, required=False, default=4)
