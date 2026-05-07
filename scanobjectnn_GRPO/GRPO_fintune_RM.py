@@ -15,7 +15,7 @@ from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 from backbone.model import PointMC, ClsHead_GRPO
-from backbone.Fintune_model_RM import GRPOModel
+from backbone.Fintune_model_RM_classical import GRPOModel
 
 from scanobjectnn_GRPO.configs import model_configs
 from scanobjectnn_GRPO.dataset import ScanObjectNN, scanobjectnn_collate_fn
@@ -70,6 +70,7 @@ def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, schedul
                 cam_points,
                 target,
                 ignore_index=cfg.ignore_index,
+                label_smoothing=cfg.ls,
             )
 
         if not torch.isfinite(loss):
@@ -311,7 +312,7 @@ if __name__ == '__main__':
     # for prepare
     parser.add_argument('--exp', type=str, required=False, default='scanobjectnn')
     parser.add_argument('--mode', type=str, required=False, default='finetune', choices=['train', 'finetune', 'resume'])
-    parser.add_argument('--ckpt', type=str, required=False, default='/home/xxyu/project/PointMC6/exp/scanobjectnn-018-l-0.05-origin-5-GRPO_ckpt/best_8277.ckpt')
+    parser.add_argument('--ckpt', type=str, required=False, default='/home/xxyu/project/PointMC6/exp/scanobjectnn-018-l-0.05-origin-5-GRPO_ckpt/best.ckpt')
     parser.add_argument('--seed', type=int, required=False, default=np.random.randint(1, 10000))
     parser.add_argument('--model_size', type=str, required=False, default='l',
                         choices=['l'])
@@ -351,6 +352,7 @@ if __name__ == '__main__':
     parser.add_argument("--reward_weight_max", type=float, default=2.0)
     parser.add_argument("--confusion_gamma", type=float, default=1.0)
     parser.add_argument("--weight_clustering", action="store_true")
+    parser.add_argument("--reward_correct_bonus", type=float, default=2.0)
 
 
 

@@ -38,7 +38,7 @@ def prepare_exp(cfg):
     exp_id = len(glob(f'{exp_root}/{cfg.exp}-*'))
     if cfg.mode == 'resume':
         exp_id -= 1
-    cfg.exp_name = f'{cfg.exp}-{exp_id:03d}-{cfg.model_size}-{cfg.val_area}-{cfg.add_info}'
+    cfg.exp_name = f'{cfg.exp}-{exp_id:03d}-{cfg.model_size}-{cfg.add_info}'
     cfg.exp_dir = f'{exp_root}/{cfg.exp_name}'
     cfg.log_path = f'{cfg.exp_dir}/train.log'
     cfg.best_small_ckpt_path = f'{cfg.exp_dir}/best_small.ckpt'
@@ -47,35 +47,8 @@ def prepare_exp(cfg):
 
     os.makedirs(cfg.exp_dir, exist_ok=True)
     setup_logger_dist(cfg.log_path, 0, name=cfg.exp_name)
-    backup_project(cfg.exp_dir, folders_to_save=['backbone', 's3dis_GRPO'])
+    backup_project(cfg.exp_dir, folders_to_save=['backbone', 'scannet_v2_GRPO'])
 
-def get_grpo_weight(cfg, epoch):
-    """
-    Piecewise GRPO schedule.
-
-    Before grpo_start_epoch:
-        grpo_weight = 0, only CE is used.
-
-    From grpo_start_epoch:
-        linearly warm up GRPO weight.
-
-    After warmup:
-        grpo_weight = cfg.grpo_weight.
-    """
-    start = int(getattr(cfg, "grpo_start_epoch", 1))
-    warmup = int(getattr(cfg, "grpo_warmup_epochs", 1))
-    max_weight = float(getattr(cfg, "grpo_weight", 0.001))
-
-    if epoch < start:
-        return 0.0
-
-    if warmup <= 0:
-        return max_weight
-
-    progress = (epoch - start + 1) / float(warmup)
-    progress = max(0.0, min(1.0, progress))
-
-    return max_weight * progress
 
 
 def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, scheduler_steps):
@@ -92,8 +65,8 @@ def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, schedul
     skipped_steps = 0
 
     for idx, cam_points in pbar:
-        # scheduler.step(scheduler_steps)
-        # scheduler_steps += 1
+        scheduler.step(scheduler_steps)
+        scheduler_steps += 1
 
         cam_points.to_cuda(non_blocking=True)
         target = cam_points.y
@@ -150,46 +123,21 @@ def validate(cfg, model, val_loader, epoch):
     pbar = tqdm(enumerate(val_loader), total=val_loader.__len__(), desc='Val')
     m = Metric(cfg.num_classes)
     loss_meter = AverageMeter()
-
-    # 累加预测的变量
-    cum = 0
-    cnt = 0
-    current_full_lbl = None
-
-    for idx, (cam_points, full_nn, full_lbl) in pbar:
+    for idx, cam_points in pbar:
         cam_points.to_cuda(non_blocking=True)
-        full_nn = full_nn.cuda(non_blocking=True)
-
         target = cam_points.y
-        with autocast(enabled=cfg.use_amp):
+
+        if len(target.shape)==2:
+            target = target.squeeze()
+        mask = target != cfg.ignore_index
+        with autocast():
             pred = model(cam_points)
-            loss = F.cross_entropy(
-                pred,
-                target,
-                label_smoothing=cfg.ls,
-                ignore_index=cfg.ignore_index,
-            )
-
-        # 将预测映射回原始点云并累加
-        cum = cum + pred[full_nn]
-        cnt += 1
-        current_full_lbl = full_lbl
-
-        # 每 loop 次完成一个完整场景的评估
-        if cnt % cfg.val_loop == 0:
-            current_full_lbl = current_full_lbl.cuda(non_blocking=True)
-            m.update(cum, current_full_lbl)
-            cum = 0
-            cnt = 0
-            current_full_lbl = None
-
-
+            loss = F.cross_entropy(pred, target, label_smoothing=cfg.ls, ignore_index=cfg.ignore_index)
+        m.update(pred[mask], target[mask])
         loss_meter.update(loss)
         pbar.set_description(f"Val Epoch [{epoch}/{cfg.epochs}] "
                              + f"Loss {loss_meter.avg:.4f} "
                              + f"mACC {m.calc_macc():.4f}")
-        
-
     acc, macc, miou, iou = m.calc()
     return loss_meter.avg, miou, macc, iou, acc
 
@@ -287,12 +235,12 @@ def main(cfg):
 
     steps_per_epoch = len(train_loader)
     scheduler_steps = steps_per_epoch * (start_epoch - 1)
-    # scheduler = CosineLRScheduler(optimizer,
-    #                               t_initial=cfg.epochs * steps_per_epoch,
-    #                               lr_min=cfg.lr / 100,
-    #                               cycle_decay=cfg.lr_decay)
+    scheduler = CosineLRScheduler(optimizer,
+                                  t_initial=cfg.epochs * steps_per_epoch,
+                                  lr_min=cfg.lr / 100,
+                                  cycle_decay=cfg.lr_decay)
 
-    scheduler = None
+    # scheduler = None
 
     val_miou, val_macc, val_ious, val_accs = 0., 0., [], []
     macc_when_best = 0.
@@ -388,7 +336,7 @@ if __name__ == '__main__':
     # for prepare
     parser.add_argument('--exp', type=str, required=False, default='scannetv2')
     parser.add_argument('--mode', type=str, required=False, default='finetune', choices=['train', 'finetune', 'resume', 'load_test'])
-    parser.add_argument('--ckpt', type=str, required=False, default='')
+    parser.add_argument('--ckpt', type=str, required=False, default='/home/xxyu/project/PointMC6/exp/scannetv2-000-l-pointmc-GRPO-ckpt/best_7292.ckpt')
     # TODO 这个seed应该与保存模型的seed相同
     parser.add_argument('--seed', type=int, required=False, default=np.random.randint(1, 10000))
     parser.add_argument('--model_size', type=str, required=False, default='l',
@@ -396,15 +344,13 @@ if __name__ == '__main__':
 
     # for dataset
     parser.add_argument('--dataset', type=str, required=False, default='data/scannetv2')
-    parser.add_argument('--train_loop', type=int, required=False, default=30)
-    parser.add_argument('--val_loop', type=int, required=False, default=12)
-    parser.add_argument('--val_area', type=str, required=False, default='5')
-    parser.add_argument('--batch_size', type=int, required=False, default=8)
+    parser.add_argument('--train_loop', type=int, required=False, default=10)
+    parser.add_argument('--val_loop', type=int, required=False, default=1)
+    parser.add_argument('--batch_size', type=int, required=False, default=4)
     parser.add_argument('--num_workers', type=int, required=False, default=16)
 
     # for train
     parser.add_argument('--epochs', type=int, required=False, default=150)
-    parser.add_argument("--warmup_epochs", type=int, required=False, default=10)
     parser.add_argument("--lr", type=float, default=1e-4)
     parser.add_argument("--lr_decay", type=float, required=False, default=1.)
     parser.add_argument("--decay", type=float, required=False, default=0.001)
@@ -453,8 +399,8 @@ if __name__ == '__main__':
     cfg.use_amp = not cfg.no_amp
 
     # s3dis
-    cfg.num_classes = 13
-    cfg.ignore_index = -100
+    cfg.num_classes = 20
+    cfg.ignore_index = 20
 
     if cfg.mode != 'load_test':
         prepare_exp(cfg)
