@@ -432,6 +432,7 @@ if __name__ == '__main__':
     parser.add_argument("--expert_iou_weight", type=float, default=0.5)
     parser.add_argument("--grad_clip", type=float, default=1.0)
     parser.add_argument("--ce", action='store_true')
+    parser.add_argument("--lovasz_weight", type=float, default=0.0)
 
     # dynamic reward re-weighting (confusion + low-margin correct)
     parser.add_argument("--use_dynamic_reward_weight", action="store_true")
