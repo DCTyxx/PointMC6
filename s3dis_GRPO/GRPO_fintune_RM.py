@@ -92,8 +92,8 @@ def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, schedul
     skipped_steps = 0
 
     for idx, cam_points in pbar:
-        # scheduler.step(scheduler_steps)
-        # scheduler_steps += 1
+        scheduler.step(scheduler_steps)
+        scheduler_steps += 1
 
         cam_points.to_cuda(non_blocking=True)
         target = cam_points.y
@@ -294,12 +294,12 @@ def main(cfg):
 
     steps_per_epoch = len(train_loader)
     scheduler_steps = steps_per_epoch * (start_epoch - 1)
-    # scheduler = CosineLRScheduler(optimizer,
-    #                               t_initial=cfg.epochs * steps_per_epoch,
-    #                               lr_min=cfg.lr / 100,
-    #                               cycle_decay=cfg.lr_decay)
+    scheduler = CosineLRScheduler(optimizer,
+                                  t_initial=cfg.epochs * steps_per_epoch,
+                                  lr_min=cfg.lr / 100,
+                                  cycle_decay=cfg.lr_decay)
 
-    scheduler = None
+    # scheduler = None
 
     val_miou, val_macc, val_ious, val_accs = 0., 0., [], []
     macc_when_best = 0.
