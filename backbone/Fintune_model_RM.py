@@ -7,6 +7,100 @@ import io
 from typing import Optional
 
 
+def lovasz_grad(gt_sorted):
+    """
+    Compute gradient of the Lovasz extension with respect to sorted errors.
+
+    gt_sorted: [P], sorted ground-truth foreground indicators.
+    """
+    p = len(gt_sorted)
+    gts = gt_sorted.sum()
+
+    intersection = gts - gt_sorted.float().cumsum(0)
+    union = gts + (1 - gt_sorted).float().cumsum(0)
+
+    jaccard = 1.0 - intersection / union.clamp_min(1e-6)
+
+    if p > 1:
+        jaccard[1:p] = jaccard[1:p] - jaccard[0:-1]
+
+    return jaccard
+
+
+def lovasz_softmax_flat(probas, labels, classes="present"):
+    """
+    Multi-class Lovasz-Softmax loss for flattened point predictions.
+
+    probas: [L, C], class probabilities after softmax
+    labels: [L], ground-truth labels
+    classes:
+        "present": only average over classes present in labels
+        "all": average over all classes
+    """
+    if probas.numel() == 0:
+        return probas.sum() * 0.0
+
+    C = probas.size(1)
+    losses = []
+
+    class_range = range(C)
+
+    for c in class_range:
+        fg = (labels == c).float()  # [L]
+
+        if classes == "present" and fg.sum() == 0:
+            continue
+
+        class_pred = probas[:, c]  # [L]
+
+        errors = (fg - class_pred).abs()
+        errors_sorted, perm = torch.sort(errors, descending=True)
+        fg_sorted = fg[perm]
+
+        grad = lovasz_grad(fg_sorted)
+
+        loss = torch.dot(errors_sorted, grad)
+        losses.append(loss)
+
+    if len(losses) == 0:
+        return probas.sum() * 0.0
+
+    return torch.mean(torch.stack(losses))
+
+
+def lovasz_softmax_loss(
+    predict,
+    target,
+    ignore_index=None,
+    classes="present"
+):
+    """
+    Lovasz-Softmax loss for point cloud segmentation.
+
+    predict: [L, C], logits
+    target:  [L], labels
+    """
+    assert predict.dim() == 2, "predict should be [L, C]"
+    assert target.dim() == 1, "target should be [L]"
+    assert predict.size(0) == target.size(0), "L mismatch"
+
+    if ignore_index is not None:
+        valid_mask = target != ignore_index
+        predict = predict[valid_mask]
+        target = target[valid_mask]
+
+    if predict.numel() == 0:
+        return predict.sum() * 0.0
+
+    probas = F.softmax(predict, dim=1)
+
+    return lovasz_softmax_flat(
+        probas=probas,
+        labels=target,
+        classes=classes
+    )
+
+
 class RewardWeightRegistry(nn.Module):
     """Maintain EMA stats for class confusion + low-margin correct predictions.
 
@@ -207,6 +301,7 @@ class GRPOModel(nn.Module):
         self.epsilon = getattr(args, 'epsilon', 0.2)
         self.class_num = int(getattr(args, 'class_num', getattr(args, 'num_classes', 13)))
         self.grpo_weight = getattr(args, 'grpo_weight', 0.05)
+        self.lovasz_weight = getattr(args, 'lovasz_weight', 0.5)
         self.ignore_index = getattr(args, 'ignore_index', -100)
 
         # Dynamic reward re-weighting (opt-in)
@@ -294,6 +389,7 @@ class GRPOModel(nn.Module):
 
         pred = self._forward(self.model, cam_points)
         ce_loss = F.cross_entropy(pred, target, ignore_index=ignore_index)
+        lovasz_loss = lovasz_softmax_loss(pred, target, ignore_index=ignore_index, classes="present")
         logps = F.log_softmax(pred, dim=-1)
 
         log_ratio = logps - old_logps
@@ -313,4 +409,4 @@ class GRPOModel(nn.Module):
         else:
             grpo_loss = pred.sum() * 0.0
 
-        return ce_loss + self.grpo_weight * grpo_loss, pred
+        return ce_loss + self.lovasz_weight * lovasz_loss + self.grpo_weight * grpo_loss, pred
