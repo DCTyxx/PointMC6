@@ -336,7 +336,7 @@ if __name__ == '__main__':
     # for prepare
     parser.add_argument('--exp', type=str, required=False, default='scannetv2')
     parser.add_argument('--mode', type=str, required=False, default='finetune', choices=['train', 'finetune', 'resume', 'load_test'])
-    parser.add_argument('--ckpt', type=str, required=False, default='exp/scannetv2-000-l-pointmc-GRPO-ckpt/best_7292.ckpt')
+    parser.add_argument('--ckpt', type=str, required=False, default='exp/scannetv2-000-l-pointmc-GRPO-ckpt/best_7526.ckpt')
     # TODO 这个seed应该与保存模型的seed相同
     parser.add_argument('--seed', type=int, required=False, default=np.random.randint(1, 10000))
     parser.add_argument('--model_size', type=str, required=False, default='l',

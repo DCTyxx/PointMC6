@@ -334,6 +334,7 @@ class VoxelizationDataset(VoxelizationDatasetBase):
 
         return tuple(return_args)
 
+
 def initialize_data_loader(DatasetClass,
                            config,
                            phase,

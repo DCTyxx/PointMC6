@@ -10,7 +10,7 @@ import torch
 from pathlib import Path
 from torch.utils.data import Dataset
 
-from backbone.camera_outside import CameraOptions, CameraHelper, make_cam_points, merge_cam_points
+from backbone.camera import CameraOptions, CameraHelper, make_cam_points, merge_cam_points
 from utils.cutils import grid_subsampling, grid_subsampling_test
 
 
