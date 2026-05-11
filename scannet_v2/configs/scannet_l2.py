@@ -23,7 +23,7 @@ class ScanNetV2WarmupConfig(EasyConfig):
     def __init__(self):
         super().__init__()
         self.name = 'ScanNetV2WarmupConfig'
-        self.k = [24, 24, 24, 24]
+        self.k = [24, 24, 24, 24, 24]
         self.grid_size = [0.04, 0.08, 0.16, 0.32]
         self.voxel_max = 80000
         self.cam_opts = CameraOptions.default(n_cameras=64, cam_gen_method='center')
