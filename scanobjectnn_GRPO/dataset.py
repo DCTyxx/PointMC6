@@ -122,7 +122,7 @@ class ScanObjectNN(Dataset):
         feature = torch.cat([xyz, height], dim=-1)
         
         # 在这里开始序列化
-        xyz, _, _, feature, _ = serialization(pos = xyz.unsqueeze(0), feat=feature.unsqueeze(0), order="hilbert", layers_outputs=[], grid_size=0.02)
+        # xyz, _, _, feature, _ = serialization(pos = xyz.unsqueeze(0), feat=feature.unsqueeze(0), order="hilbert", layers_outputs=[], grid_size=0.02)
 
         xyz = xyz.squeeze(0)
         feature = feature.squeeze(0)
