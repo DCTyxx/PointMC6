@@ -103,9 +103,9 @@ class ScanObjectNN(Dataset):
         label = self.label[idx]
 
         if self.train and self.train_transform is not None:
-            data_dict = {"coord": xyz}
+            data_dict = {"coord": xyz.numpy()}
             data_dict = self.train_transform(data_dict)
-            xyz = data_dict["coord"].float()
+            xyz = torch.from_numpy(data_dict["coord"]).float()
 
         label = label.unsqueeze(0)
         if self.train:

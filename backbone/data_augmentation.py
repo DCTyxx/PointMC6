@@ -1,31 +1,16 @@
 import random
 
-import torch
-import torch.nn.functional as F
-
-
-def _rand_prob(p, device=None):
-    return torch.rand((), device=device).item() < p
-
-
-def _as_tensor(value, ref, dtype=None):
-    return torch.as_tensor(value, dtype=dtype or ref.dtype, device=ref.device)
-
-
-def _normalize_vector(vec, eps=1e-12):
-    norm = torch.linalg.norm(vec, dim=1, keepdim=True)
-    return vec / norm.clamp_min(eps)
+import numpy as np
 
 
 def index_operator(data_dict, index):
-    """Index all point-wise tensors in a data dict with the same keep index."""
-    if "coord" not in data_dict:
-        return data_dict
-    n_points = data_dict["coord"].shape[0]
+    """Index all point-wise numpy arrays in a data dict with the same keep index."""
+    index = np.asarray(index)
+    n_points = len(data_dict["coord"]) if "coord" in data_dict else None
     out = {}
     for key, value in data_dict.items():
-        if torch.is_tensor(value) and value.shape[0] == n_points:
-            out[key] = value[index.to(value.device)]
+        if isinstance(value, np.ndarray) and n_points is not None and value.shape[0] == n_points:
+            out[key] = value[index]
         else:
             out[key] = value
     return out
@@ -39,6 +24,11 @@ def build_transform(cfg):
     if transform_type not in TRANSFORMS:
         raise KeyError(f"Unknown transform: {transform_type}")
     return TRANSFORMS[transform_type](**cfg)
+
+
+def _normalize_vector(vec, eps=1e-12):
+    norm = np.linalg.norm(vec, axis=1, keepdims=True)
+    return vec / np.maximum(norm, eps)
 
 
 # Compose: 按顺序串联多个 transform，输入和输出都是 data_dict。
@@ -73,11 +63,11 @@ class CenterShift:
     def __call__(self, data_dict):
         if "coord" not in data_dict:
             return data_dict
-        coord = data_dict["coord"]
-        xyz_min = coord.min(dim=0).values
-        xyz_max = coord.max(dim=0).values
-        shift = torch.stack([(xyz_min[0] + xyz_max[0]) / 2, (xyz_min[1] + xyz_max[1]) / 2, xyz_min[2] if self.apply_z else coord.new_tensor(0.0)])
-        data_dict["coord"] = coord - shift
+        x_min, y_min, z_min = data_dict["coord"].min(axis=0)
+        x_max, y_max, _ = data_dict["coord"].max(axis=0)
+        z_shift = z_min if self.apply_z else 0
+        shift = np.array([(x_min + x_max) / 2, (y_min + y_max) / 2, z_shift], dtype=data_dict["coord"].dtype)
+        data_dict["coord"] = data_dict["coord"] - shift
         return data_dict
 
 
@@ -88,17 +78,16 @@ class RandomDropout:
         self.dropout_application_ratio = dropout_application_ratio
 
     def __call__(self, data_dict):
-        if "coord" not in data_dict or not _rand_prob(self.dropout_application_ratio, data_dict["coord"].device):
+        if "coord" not in data_dict or random.random() >= self.dropout_application_ratio:
             return data_dict
-        n = data_dict["coord"].shape[0]
+        n = len(data_dict["coord"])
         keep_num = max(int(n * (1.0 - self.dropout_ratio)), 1)
-        keep = torch.randperm(n, device=data_dict["coord"].device)[:keep_num]
+        keep = np.random.choice(n, keep_num, replace=False)
         if "sampled_index" in data_dict and "segment" in data_dict:
-            sampled = data_dict["sampled_index"].to(keep.device).long()
-            keep = torch.unique(torch.cat([keep, sampled], dim=0))
-            mask = torch.zeros_like(data_dict["segment"], dtype=torch.bool, device=keep.device)
-            mask[sampled] = True
-            data_dict["sampled_index"] = torch.where(mask[keep])[0]
+            keep = np.unique(np.append(keep, data_dict["sampled_index"]))
+            mask = np.zeros_like(data_dict["segment"], dtype=bool)
+            mask[data_dict["sampled_index"]] = True
+            data_dict["sampled_index"] = np.where(mask[keep])[0]
         return index_operator(data_dict, keep)
 
 
@@ -110,35 +99,27 @@ class RandomRotate:
         self.axis = axis
         self.p = 1.0 if always_apply else p
 
-    def _rot_matrix(self, angle, ref):
-        c = torch.cos(angle)
-        s = torch.sin(angle)
-        z = ref.new_tensor(0.0)
-        o = ref.new_tensor(1.0)
+    def _rot_matrix(self, angle):
+        c = np.cos(angle)
+        s = np.sin(angle)
         if self.axis == "x":
-            rows = [[o, z, z], [z, c, -s], [z, s, c]]
-        elif self.axis == "y":
-            rows = [[c, z, s], [z, o, z], [-s, z, c]]
-        elif self.axis == "z":
-            rows = [[c, -s, z], [s, c, z], [z, z, o]]
-        else:
-            raise ValueError(f"Unsupported axis: {self.axis}")
-        return torch.stack([torch.stack(row) for row in rows])
+            return np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
+        if self.axis == "y":
+            return np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
+        if self.axis == "z":
+            return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+        raise ValueError(f"Unsupported axis: {self.axis}")
 
     def __call__(self, data_dict):
-        if "coord" not in data_dict or not _rand_prob(self.p, data_dict["coord"].device):
+        if "coord" not in data_dict or random.random() > self.p:
             return data_dict
+        angle = np.random.uniform(self.angle[0], self.angle[1]) * np.pi
+        rot = self._rot_matrix(angle).astype(data_dict["coord"].dtype)
         coord = data_dict["coord"]
-        low, high = self.angle
-        angle = (torch.rand((), device=coord.device, dtype=coord.dtype) * (high - low) + low) * torch.pi
-        rot = self._rot_matrix(angle, coord)
-        if self.center is None:
-            center = (coord.min(dim=0).values + coord.max(dim=0).values) / 2
-        else:
-            center = _as_tensor(self.center, coord)
-        data_dict["coord"] = (coord - center) @ rot.T + center
+        center = (coord.min(axis=0) + coord.max(axis=0)) / 2 if self.center is None else np.asarray(self.center, dtype=coord.dtype)
+        data_dict["coord"] = np.dot(coord - center, rot.T) + center
         if "normal" in data_dict:
-            data_dict["normal"] = data_dict["normal"] @ rot.T
+            data_dict["normal"] = np.dot(data_dict["normal"], rot.T)
         return data_dict
 
 
@@ -151,11 +132,9 @@ class RandomRotateTargetAngle:
         self.p = 1.0 if always_apply else p
 
     def __call__(self, data_dict):
-        if "coord" not in data_dict or not _rand_prob(self.p, data_dict["coord"].device):
+        if random.random() > self.p:
             return data_dict
-        coord = data_dict["coord"]
-        idx = torch.randint(len(self.angle), (1,), device=coord.device).item()
-        angle = self.angle[idx]
+        angle = np.random.choice(self.angle)
         return RandomRotate(angle=[angle, angle], center=self.center, axis=self.axis, always_apply=True)(data_dict)
 
 
@@ -167,10 +146,8 @@ class RandomScale:
 
     def __call__(self, data_dict):
         if "coord" in data_dict:
-            coord = data_dict["coord"]
-            shape = (3,) if self.anisotropic else (1,)
-            s = torch.rand(shape, device=coord.device, dtype=coord.dtype) * (self.scale[1] - self.scale[0]) + self.scale[0]
-            data_dict["coord"] = coord * s
+            s = np.random.uniform(self.scale[0], self.scale[1], 3 if self.anisotropic else 1).astype(data_dict["coord"].dtype)
+            data_dict["coord"] = data_dict["coord"] * s
         return data_dict
 
 
@@ -182,9 +159,8 @@ class RandomFlip:
     def __call__(self, data_dict):
         if "coord" not in data_dict:
             return data_dict
-        device = data_dict["coord"].device
         for axis in [0, 1]:
-            if _rand_prob(self.p, device):
+            if np.random.rand() < self.p:
                 data_dict["coord"][:, axis] = -data_dict["coord"][:, axis]
                 if "normal" in data_dict:
                     data_dict["normal"][:, axis] = -data_dict["normal"][:, axis]
@@ -199,9 +175,8 @@ class RandomJitter:
 
     def __call__(self, data_dict):
         if "coord" in data_dict:
-            coord = data_dict["coord"]
-            jitter = (torch.randn_like(coord) * self.sigma).clamp(-self.clip, self.clip)
-            data_dict["coord"] = coord + jitter
+            jitter = np.clip(self.sigma * np.random.randn(*data_dict["coord"].shape), -self.clip, self.clip).astype(data_dict["coord"].dtype)
+            data_dict["coord"] = data_dict["coord"] + jitter
         return data_dict
 
 
@@ -217,10 +192,9 @@ class RandomShift:
         self.p = p
 
     def __call__(self, data_dict):
-        if "coord" in data_dict and _rand_prob(self.p, data_dict["coord"].device):
-            coord = data_dict["coord"]
-            shift = torch.rand(3, device=coord.device, dtype=coord.dtype) * (self.shift[1] - self.shift[0]) + self.shift[0]
-            data_dict["coord"] = coord + shift
+        if "coord" in data_dict and random.random() < self.p:
+            shift = np.random.uniform(self.shift[0], self.shift[1], 3).astype(data_dict["coord"].dtype)
+            data_dict["coord"] = data_dict["coord"] + shift
         return data_dict
 
 
@@ -233,13 +207,9 @@ class RandomSample:
     def __call__(self, data_dict):
         if "coord" not in data_dict:
             return data_dict
-        coord = data_dict["coord"]
-        n = coord.shape[0]
+        n = len(data_dict["coord"])
         replace = n < self.num_points if self.replace is None else self.replace
-        if replace:
-            index = torch.randint(n, (self.num_points,), device=coord.device)
-        else:
-            index = torch.randperm(n, device=coord.device)[: self.num_points]
+        index = np.random.choice(n, self.num_points, replace=replace)
         return index_operator(data_dict, index)
 
 
@@ -253,8 +223,7 @@ class RandomShuffle:
     def __call__(self, data_dict):
         if "coord" not in data_dict:
             return data_dict
-        index = torch.randperm(data_dict["coord"].shape[0], device=data_dict["coord"].device)
-        return index_operator(data_dict, index)
+        return index_operator(data_dict, np.random.permutation(len(data_dict["coord"])))
 
 
 # SphereCrop: 以随机点或中心点为球形邻域中心，保留最近的 point_max 个点。
@@ -268,19 +237,18 @@ class SphereCrop:
         if "coord" not in data_dict:
             return data_dict
         coord = data_dict["coord"]
-        n = coord.shape[0]
+        n = len(coord)
         point_max = int(n * self.sample_rate) if self.sample_rate is not None else self.point_max
         point_max = min(point_max, n)
         if point_max <= 0 or n <= point_max:
             return data_dict
         if self.mode == "center":
-            center = (coord.min(dim=0).values + coord.max(dim=0).values) / 2
+            center = (coord.min(axis=0) + coord.max(axis=0)) / 2
         elif self.mode == "random":
-            center = coord[torch.randint(n, (1,), device=coord.device).item()]
+            center = coord[np.random.randint(n)]
         else:
             raise ValueError(f"Unsupported crop mode: {self.mode}")
-        dist = torch.sum((coord - center) ** 2, dim=1)
-        index = torch.argsort(dist)[:point_max]
+        index = np.argsort(np.sum((coord - center) ** 2, axis=1))[:point_max]
         return index_operator(data_dict, index)
 
 
@@ -292,24 +260,18 @@ class RandomCrop:
         self.p = p
 
     def __call__(self, data_dict):
-        if "coord" not in data_dict or not _rand_prob(self.p, data_dict["coord"].device):
+        if "coord" not in data_dict or random.random() > self.p:
             return data_dict
         coord = data_dict["coord"]
-        xyz_min = coord.min(dim=0).values
-        xyz_max = coord.max(dim=0).values
+        xyz_min = coord.min(axis=0)
+        xyz_max = coord.max(axis=0)
         scene_size = xyz_max - xyz_min
-        if self.crop_size is not None:
-            crop_size = _as_tensor(self.crop_size, coord)
-        else:
-            ratio = self.crop_ratio if self.crop_ratio is not None else [0.8, 0.8, 1.0]
-            crop_size = scene_size * _as_tensor(ratio, coord)
-        crop_size = torch.minimum(crop_size, scene_size)
-        start = xyz_min + torch.rand(3, device=coord.device, dtype=coord.dtype) * torch.clamp(scene_size - crop_size, min=0)
+        crop_size = np.asarray(self.crop_size, dtype=coord.dtype) if self.crop_size is not None else scene_size * np.asarray(self.crop_ratio or [0.8, 0.8, 1.0], dtype=coord.dtype)
+        crop_size = np.minimum(crop_size, scene_size)
+        start = xyz_min + np.random.rand(3).astype(coord.dtype) * np.maximum(scene_size - crop_size, 0)
         end = start + crop_size
-        mask = torch.all((coord >= start) & (coord <= end), dim=1)
-        if not mask.any():
-            return data_dict
-        return index_operator(data_dict, torch.where(mask)[0])
+        mask = np.all((coord >= start) & (coord <= end), axis=1)
+        return index_operator(data_dict, np.where(mask)[0]) if np.any(mask) else data_dict
 
 
 # RandomCutout3D: 删除一个随机 3D box 区域，模拟局部遮挡或缺失。
@@ -319,19 +281,15 @@ class RandomCutout3D:
         self.p = p
 
     def __call__(self, data_dict):
-        if "coord" not in data_dict or not _rand_prob(self.p, data_dict["coord"].device):
+        if "coord" not in data_dict or random.random() > self.p:
             return data_dict
         coord = data_dict["coord"]
-        scene_size = coord.max(dim=0).values - coord.min(dim=0).values
-        cut_size = scene_size * _as_tensor(self.ratio, coord)
-        center = coord[torch.randint(coord.shape[0], (1,), device=coord.device).item()]
-        low = center - cut_size / 2
-        high = center + cut_size / 2
-        cut_mask = torch.all((coord >= low) & (coord <= high), dim=1)
-        keep = torch.where(~cut_mask)[0]
-        if keep.numel() == 0:
-            return data_dict
-        return index_operator(data_dict, keep)
+        scene_size = coord.max(axis=0) - coord.min(axis=0)
+        cut_size = scene_size * np.asarray(self.ratio, dtype=coord.dtype)
+        center = coord[np.random.randint(len(coord))]
+        mask = np.all((coord >= center - cut_size / 2) & (coord <= center + cut_size / 2), axis=1)
+        keep = np.where(~mask)[0]
+        return index_operator(data_dict, keep) if len(keep) > 0 else data_dict
 
 
 # GridSample: 体素网格下采样，每个 voxel 选择一个代表点，用于均衡点密度。
@@ -344,19 +302,14 @@ class GridSample:
         if "coord" not in data_dict:
             return data_dict
         coord = data_dict["coord"]
-        grid_coord = torch.floor((coord - coord.min(dim=0).values) / self.grid_size).long()
-        _, inverse, counts = torch.unique(grid_coord, dim=0, return_inverse=True, return_counts=True)
+        grid_coord = np.floor((coord - coord.min(axis=0)) / self.grid_size).astype(np.int64)
+        _, inverse, counts = np.unique(grid_coord, axis=0, return_inverse=True, return_counts=True)
         if self.mode == "first":
-            index = []
-            for i in range(counts.numel()):
-                index.append(torch.where(inverse == i)[0][0])
-            index = torch.stack(index)
+            _, index = np.unique(inverse, return_index=True)
         elif self.mode == "random":
-            index = []
-            for i in range(counts.numel()):
-                group = torch.where(inverse == i)[0]
-                index.append(group[torch.randint(group.numel(), (1,), device=coord.device).item()])
-            index = torch.stack(index)
+            order = np.argsort(inverse)
+            groups = np.split(order, np.cumsum(counts)[:-1])
+            index = np.array([group[np.random.randint(len(group))] for group in groups], dtype=np.int64)
         else:
             raise ValueError(f"Unsupported grid sample mode: {self.mode}")
         return index_operator(data_dict, index)
@@ -375,21 +328,16 @@ class DensityDropout:
         self.p = p
 
     def __call__(self, data_dict):
-        if "coord" not in data_dict or not _rand_prob(self.p, data_dict["coord"].device):
+        if "coord" not in data_dict or random.random() > self.p:
             return data_dict
         coord = data_dict["coord"]
-        grid_coord = torch.floor((coord - coord.min(dim=0).values) / self.grid_size).long()
-        _, inverse, counts = torch.unique(grid_coord, dim=0, return_inverse=True, return_counts=True)
-        density = counts[inverse].float()
+        grid_coord = np.floor((coord - coord.min(axis=0)) / self.grid_size).astype(np.int64)
+        _, inverse, counts = np.unique(grid_coord, axis=0, return_inverse=True, return_counts=True)
+        density = counts[inverse].astype(np.float32)
         denom = density.max() - density.min()
-        if denom < 1e-12:
-            drop_prob = torch.full((coord.shape[0],), self.max_dropout_ratio * 0.5, device=coord.device)
-        else:
-            drop_prob = (density - density.min()) / denom * self.max_dropout_ratio
-        keep = torch.where(torch.rand(coord.shape[0], device=coord.device) > drop_prob)[0]
-        if keep.numel() == 0:
-            return data_dict
-        return index_operator(data_dict, keep)
+        drop_prob = np.full(len(coord), self.max_dropout_ratio * 0.5, dtype=np.float32) if denom < 1e-12 else (density - density.min()) / denom * self.max_dropout_ratio
+        keep = np.where(np.random.rand(len(coord)) > drop_prob)[0]
+        return index_operator(data_dict, keep) if len(keep) > 0 else data_dict
 
 
 # RandomShear: 随机剪切坐标，属于较强形变增强，分类可试，室内分割需谨慎。
@@ -399,17 +347,11 @@ class RandomShear:
         self.p = p
 
     def __call__(self, data_dict):
-        if "coord" not in data_dict or not _rand_prob(self.p, data_dict["coord"].device):
+        if "coord" not in data_dict or random.random() > self.p:
             return data_dict
-        coord = data_dict["coord"]
-        shear = torch.rand(6, device=coord.device, dtype=coord.dtype) * (self.shear[1] - self.shear[0]) + self.shear[0]
-        one = coord.new_tensor(1.0)
-        matrix = torch.stack([
-            torch.stack([one, shear[0], shear[1]]),
-            torch.stack([shear[2], one, shear[3]]),
-            torch.stack([shear[4], shear[5], one]),
-        ])
-        data_dict["coord"] = coord @ matrix.T
+        shear = np.random.uniform(self.shear[0], self.shear[1], 6)
+        matrix = np.array([[1, shear[0], shear[1]], [shear[2], 1, shear[3]], [shear[4], shear[5], 1]], dtype=data_dict["coord"].dtype)
+        data_dict["coord"] = data_dict["coord"] @ matrix.T
         if "normal" in data_dict:
             data_dict["normal"] = _normalize_vector(data_dict["normal"] @ matrix.T)
         return data_dict
@@ -426,7 +368,7 @@ class RandomAffine:
         self.p = p
 
     def __call__(self, data_dict):
-        if "coord" not in data_dict or not _rand_prob(self.p, data_dict["coord"].device):
+        if random.random() > self.p:
             return data_dict
         data_dict = RandomRotate(angle=self.rotate_angle, axis=self.rotate_axis, always_apply=True)(data_dict)
         data_dict = RandomScale(scale=self.scale)(data_dict)
@@ -443,11 +385,11 @@ class RandomAxisSwap:
         self.p = p
 
     def __call__(self, data_dict):
-        if "coord" not in data_dict or not _rand_prob(self.p, data_dict["coord"].device):
+        if "coord" not in data_dict or random.random() > self.p:
             return data_dict
-        order = torch.arange(3, device=data_dict["coord"].device)
+        order = list(range(3))
         a, b = self.axes
-        order[a], order[b] = order[b].clone(), order[a].clone()
+        order[a], order[b] = order[b], order[a]
         data_dict["coord"] = data_dict["coord"][:, order]
         if "normal" in data_dict:
             data_dict["normal"] = data_dict["normal"][:, order]
@@ -462,25 +404,23 @@ class PointCloudDropout:
         self.replace_with = replace_with
 
     def __call__(self, data_dict):
-        if "coord" not in data_dict or not _rand_prob(self.p, data_dict["coord"].device):
+        if "coord" not in data_dict or random.random() > self.p:
             return data_dict
-        coord = data_dict["coord"]
-        n = coord.shape[0]
-        dropout_ratio = torch.rand((), device=coord.device).item() * self.max_dropout_ratio
-        drop_idx = torch.where(torch.rand(n, device=coord.device) <= dropout_ratio)[0]
-        if drop_idx.numel() == 0:
+        n = len(data_dict["coord"])
+        drop_idx = np.where(np.random.random(n) <= np.random.random() * self.max_dropout_ratio)[0]
+        if len(drop_idx) == 0:
             return data_dict
         if self.replace_with == "first":
             repl = 0
         elif self.replace_with == "center":
-            center = (coord.min(dim=0).values + coord.max(dim=0).values) / 2
-            repl = torch.argmin(torch.sum((coord - center) ** 2, dim=1)).item()
+            center = (data_dict["coord"].min(axis=0) + data_dict["coord"].max(axis=0)) / 2
+            repl = np.argmin(np.sum((data_dict["coord"] - center) ** 2, axis=1))
         else:
             raise ValueError(f"Unsupported replace_with: {self.replace_with}")
         for key, value in data_dict.items():
-            if torch.is_tensor(value) and value.shape[0] == n:
-                value = value.clone()
-                value[drop_idx] = value[repl].clone()
+            if isinstance(value, np.ndarray) and value.shape[0] == n:
+                value = value.copy()
+                value[drop_idx] = value[repl].copy()
                 data_dict[key] = value
         return data_dict
 
@@ -497,17 +437,17 @@ class ChromaticAutoContrast:
         self.blend_factor = blend_factor
 
     def __call__(self, data_dict):
-        if "color" not in data_dict or not _rand_prob(self.p, data_dict["color"].device):
+        if "color" not in data_dict or np.random.rand() >= self.p:
             return data_dict
         color = data_dict["color"][:, :3]
-        lo = color.min(dim=0, keepdim=True).values
-        hi = color.max(dim=0, keepdim=True).values
+        lo = color.min(axis=0, keepdims=True)
+        hi = color.max(axis=0, keepdims=True)
         diff = hi - lo
-        if not torch.any(diff > 0):
+        if not np.any(diff > 0):
             return data_dict
-        scale = torch.where(diff > 0, 255.0 / diff.clamp_min(1e-12), torch.ones_like(diff))
+        scale = np.divide(255, diff, out=np.ones_like(diff), where=diff > 0)
         contrast = (color - lo) * scale
-        blend = torch.rand((), device=color.device, dtype=color.dtype) if self.blend_factor is None else color.new_tensor(self.blend_factor)
+        blend = np.random.rand() if self.blend_factor is None else self.blend_factor
         data_dict["color"][:, :3] = (1 - blend) * color + blend * contrast
         return data_dict
 
@@ -519,10 +459,9 @@ class ChromaticTranslation:
         self.ratio = ratio
 
     def __call__(self, data_dict):
-        if "color" in data_dict and _rand_prob(self.p, data_dict["color"].device):
-            color = data_dict["color"]
-            tr = (torch.rand(1, 3, device=color.device, dtype=color.dtype) - 0.5) * 255 * 2 * self.ratio
-            data_dict["color"][:, :3] = (color[:, :3] + tr).clamp(0, 255)
+        if "color" in data_dict and np.random.rand() < self.p:
+            tr = (np.random.rand(1, 3) - 0.5) * 255 * 2 * self.ratio
+            data_dict["color"][:, :3] = np.clip(data_dict["color"][:, :3] + tr, 0, 255)
         return data_dict
 
 
@@ -533,10 +472,9 @@ class ChromaticJitter:
         self.std = std
 
     def __call__(self, data_dict):
-        if "color" in data_dict and _rand_prob(self.p, data_dict["color"].device):
-            color = data_dict["color"]
-            noise = torch.randn(color.shape[0], 3, device=color.device, dtype=color.dtype) * self.std * 255
-            data_dict["color"][:, :3] = (color[:, :3] + noise).clamp(0, 255)
+        if "color" in data_dict and np.random.rand() < self.p:
+            noise = np.random.randn(data_dict["color"].shape[0], 3) * self.std * 255
+            data_dict["color"][:, :3] = np.clip(data_dict["color"][:, :3] + noise, 0, 255)
         return data_dict
 
 
@@ -548,49 +486,49 @@ class HueSaturationTranslation:
 
     @staticmethod
     def rgb_to_hsv(rgb):
-        rgb = rgb.float()
+        rgb = rgb.astype(float)
+        hsv = np.zeros_like(rgb)
         r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
-        maxc = torch.max(rgb, dim=-1).values
-        minc = torch.min(rgb, dim=-1).values
-        delta = maxc - minc
-        h = torch.zeros_like(maxc)
-        mask = delta > 1e-12
-        h = torch.where(mask & (maxc == r), torch.remainder((g - b) / delta.clamp_min(1e-12), 6.0), h)
-        h = torch.where(mask & (maxc == g), (b - r) / delta.clamp_min(1e-12) + 2.0, h)
-        h = torch.where(mask & (maxc == b), (r - g) / delta.clamp_min(1e-12) + 4.0, h)
-        h = torch.remainder(h / 6.0, 1.0)
-        s = torch.where(maxc > 1e-12, delta / maxc.clamp_min(1e-12), torch.zeros_like(maxc))
-        return torch.stack([h, s, maxc], dim=-1)
+        maxc = np.max(rgb, axis=-1)
+        minc = np.min(rgb, axis=-1)
+        hsv[..., 2] = maxc
+        mask = maxc != minc
+        hsv[mask, 1] = (maxc - minc)[mask] / maxc[mask]
+        rc = np.zeros_like(r)
+        gc = np.zeros_like(g)
+        bc = np.zeros_like(b)
+        rc[mask] = (maxc - r)[mask] / (maxc - minc)[mask]
+        gc[mask] = (maxc - g)[mask] / (maxc - minc)[mask]
+        bc[mask] = (maxc - b)[mask] / (maxc - minc)[mask]
+        hsv[..., 0] = np.select([r == maxc, g == maxc], [bc - gc, 2.0 + rc - bc], default=4.0 + gc - rc)
+        hsv[..., 0] = (hsv[..., 0] / 6.0) % 1.0
+        return hsv
 
     @staticmethod
     def hsv_to_rgb(hsv):
         h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
-        h6 = torch.remainder(h * 6.0, 6.0)
-        c = v * s
-        x = c * (1 - torch.abs(torch.remainder(h6, 2.0) - 1))
-        m = v - c
-        zeros = torch.zeros_like(h)
-        rp = torch.zeros_like(h)
-        gp = torch.zeros_like(h)
-        bp = torch.zeros_like(h)
-        conds = [h6 < 1, (h6 >= 1) & (h6 < 2), (h6 >= 2) & (h6 < 3), (h6 >= 3) & (h6 < 4), (h6 >= 4) & (h6 < 5), h6 >= 5]
-        vals = [(c, x, zeros), (x, c, zeros), (zeros, c, x), (zeros, x, c), (x, zeros, c), (c, zeros, x)]
-        for cond, (rv, gv, bv) in zip(conds, vals):
-            rp = torch.where(cond, rv, rp)
-            gp = torch.where(cond, gv, gp)
-            bp = torch.where(cond, bv, bp)
-        return torch.stack([rp + m, gp + m, bp + m], dim=-1)
+        i = (h * 6.0).astype(np.uint8)
+        f = (h * 6.0) - i
+        p = v * (1.0 - s)
+        q = v * (1.0 - s * f)
+        t = v * (1.0 - s * (1.0 - f))
+        i = i % 6
+        conditions = [s == 0.0, i == 1, i == 2, i == 3, i == 4, i == 5]
+        out = np.empty_like(hsv)
+        out[..., 0] = np.select(conditions, [v, q, p, p, t, v], default=v)
+        out[..., 1] = np.select(conditions, [v, v, v, q, p, p], default=t)
+        out[..., 2] = np.select(conditions, [v, p, t, v, v, q], default=p)
+        return out.astype(np.uint8)
 
     def __call__(self, data_dict):
         if "color" not in data_dict:
             return data_dict
-        color = data_dict["color"][:, :3]
-        hsv = self.rgb_to_hsv(color)
-        hue_val = (torch.rand((), device=color.device, dtype=color.dtype) - 0.5) * 2 * self.hue_max
-        sat_ratio = 1 + (torch.rand((), device=color.device, dtype=color.dtype) - 0.5) * 2 * self.saturation_max
-        hsv[..., 0] = torch.remainder(hue_val + hsv[..., 0] + 1, 1)
-        hsv[..., 1] = (hsv[..., 1] * sat_ratio).clamp(0, 1)
-        data_dict["color"][:, :3] = self.hsv_to_rgb(hsv).clamp(0, 255)
+        hsv = self.rgb_to_hsv(data_dict["color"][:, :3])
+        hue_val = (np.random.rand() - 0.5) * 2 * self.hue_max
+        sat_ratio = 1 + (np.random.rand() - 0.5) * 2 * self.saturation_max
+        hsv[..., 0] = np.remainder(hue_val + hsv[..., 0] + 1, 1)
+        hsv[..., 1] = np.clip(hsv[..., 1] * sat_ratio, 0, 1)
+        data_dict["color"][:, :3] = np.clip(self.hsv_to_rgb(hsv), 0, 255)
         return data_dict
 
 
@@ -601,7 +539,7 @@ class RandomColorDrop:
         self.color_augment = color_augment
 
     def __call__(self, data_dict):
-        if "color" in data_dict and _rand_prob(self.p, data_dict["color"].device):
+        if "color" in data_dict and np.random.rand() < self.p:
             data_dict["color"] = data_dict["color"] * self.color_augment
         return data_dict
 
@@ -609,8 +547,8 @@ class RandomColorDrop:
 # ChromaticNormalize: 将 RGB 缩放到 0~1 后按 mean/std 标准化。
 class ChromaticNormalize:
     def __init__(self, mean=None, std=None, scale=255.0):
-        self.mean = mean if mean is not None else [0.485, 0.456, 0.406]
-        self.std = std if std is not None else [0.229, 0.224, 0.225]
+        self.mean = np.asarray(mean if mean is not None else [0.485, 0.456, 0.406])
+        self.std = np.asarray(std if std is not None else [0.229, 0.224, 0.225])
         self.scale = scale
 
     def __call__(self, data_dict):
@@ -618,9 +556,7 @@ class ChromaticNormalize:
             color = data_dict["color"][:, :3]
             if color.max() > 2.0:
                 color = color / self.scale
-            mean = _as_tensor(self.mean, color)
-            std = _as_tensor(self.std, color)
-            data_dict["color"][:, :3] = (color - mean) / std
+            data_dict["color"][:, :3] = (color - self.mean) / self.std
         return data_dict
 
 
@@ -632,12 +568,11 @@ class RandomBrightnessContrast:
         self.p = p
 
     def __call__(self, data_dict):
-        if "color" not in data_dict or not _rand_prob(self.p, data_dict["color"].device):
+        if "color" not in data_dict or random.random() > self.p:
             return data_dict
-        color = data_dict["color"]
-        alpha = 1.0 + (torch.rand((), device=color.device, dtype=color.dtype) * 2 - 1) * self.contrast
-        beta = (torch.rand((), device=color.device, dtype=color.dtype) * 2 - 1) * self.brightness * 255
-        data_dict["color"][:, :3] = (color[:, :3] * alpha + beta).clamp(0, 255)
+        alpha = 1.0 + np.random.uniform(-self.contrast, self.contrast)
+        beta = np.random.uniform(-self.brightness, self.brightness) * 255
+        data_dict["color"][:, :3] = np.clip(data_dict["color"][:, :3] * alpha + beta, 0, 255)
         return data_dict
 
 
@@ -647,12 +582,10 @@ class RandomGrayScale:
         self.p = p
 
     def __call__(self, data_dict):
-        if "color" not in data_dict or not _rand_prob(self.p, data_dict["color"].device):
+        if "color" not in data_dict or random.random() > self.p:
             return data_dict
-        color = data_dict["color"][:, :3]
-        weight = _as_tensor([0.299, 0.587, 0.114], color)
-        gray = color @ weight
-        data_dict["color"][:, :3] = gray[:, None].repeat(1, 3)
+        gray = data_dict["color"][:, :3] @ np.array([0.299, 0.587, 0.114])
+        data_dict["color"][:, :3] = np.repeat(gray[:, None], 3, axis=1)
         return data_dict
 
 
@@ -672,17 +605,16 @@ class RandomNormalNoise:
         self.p = p
 
     def __call__(self, data_dict):
-        if "normal" not in data_dict or not _rand_prob(self.p, data_dict["normal"].device):
+        if "normal" not in data_dict or random.random() > self.p:
             return data_dict
-        normal = data_dict["normal"]
-        noise = (torch.randn_like(normal) * self.sigma).clamp(-self.clip, self.clip)
-        data_dict["normal"] = _normalize_vector(normal + noise)
+        noise = np.clip(self.sigma * np.random.randn(*data_dict["normal"].shape), -self.clip, self.clip)
+        data_dict["normal"] = _normalize_vector(data_dict["normal"] + noise)
         return data_dict
 
 
 # ElasticDistortion: 对坐标做平滑随机形变，常用于室内语义分割增强，但强度过大可能不稳定。
 class ElasticDistortion:
-    """Torch elastic distortion without scipy/numpy dependency."""
+    """Pure numpy elastic distortion without scipy dependency."""
 
     def __init__(self, distortion_params=None, p=0.95):
         self.distortion_params = distortion_params or [[0.2, 0.4], [0.8, 1.6]]
@@ -690,24 +622,28 @@ class ElasticDistortion:
 
     @staticmethod
     def _smooth_noise(noise):
-        return F.avg_pool3d(noise, kernel_size=3, stride=1, padding=1)
+        padded = np.pad(noise, ((1, 1), (1, 1), (1, 1), (0, 0)), mode="constant")
+        smoothed = np.zeros_like(noise)
+        for dx in range(3):
+            for dy in range(3):
+                for dz in range(3):
+                    smoothed += padded[dx : dx + noise.shape[0], dy : dy + noise.shape[1], dz : dz + noise.shape[2], :]
+        return smoothed / 27.0
 
     @staticmethod
     def _elastic_once(coords, granularity, magnitude):
-        coords_min = coords.min(dim=0).values
-        noise_dim = torch.floor((coords - coords_min).max(dim=0).values / granularity).long() + 3
-        dims = [max(int(v), 2) for v in noise_dim.tolist()]
-        noise = torch.randn(1, 3, dims[0], dims[1], dims[2], device=coords.device, dtype=coords.dtype)
+        coords_min = coords.min(0)
+        noise_dim = ((coords - coords_min).max(0) // granularity).astype(int) + 3
+        noise = np.random.randn(noise_dim[0], noise_dim[1], noise_dim[2], 3).astype(np.float32)
         noise = ElasticDistortion._smooth_noise(ElasticDistortion._smooth_noise(noise))
-        g = torch.floor((coords - coords_min) / granularity).long() + 1
-        g[:, 0].clamp_(0, dims[0] - 1)
-        g[:, 1].clamp_(0, dims[1] - 1)
-        g[:, 2].clamp_(0, dims[2] - 1)
-        noise_grid = noise[0].permute(1, 2, 3, 0)
-        return coords + noise_grid[g[:, 0], g[:, 1], g[:, 2]] * magnitude
+        g = np.floor((coords - coords_min) / granularity).astype(int) + 1
+        g[:, 0] = np.clip(g[:, 0], 0, noise.shape[0] - 1)
+        g[:, 1] = np.clip(g[:, 1], 0, noise.shape[1] - 1)
+        g[:, 2] = np.clip(g[:, 2], 0, noise.shape[2] - 1)
+        return coords + noise[g[:, 0], g[:, 1], g[:, 2]] * magnitude
 
     def __call__(self, data_dict):
-        if "coord" not in data_dict or not _rand_prob(self.p, data_dict["coord"].device):
+        if "coord" not in data_dict or random.random() > self.p:
             return data_dict
         coord = data_dict["coord"]
         for granularity, magnitude in self.distortion_params:
@@ -731,8 +667,8 @@ TRANSFORMS = {
         RandomGaussianNoise,
         RandomShift,
         RandomSample,
-        RandomShuffle,
         RandomChoice,
+        RandomShuffle,
         SphereCrop,
         RandomCrop,
         RandomCutout3D,

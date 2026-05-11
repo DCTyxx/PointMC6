@@ -209,11 +209,25 @@ class ScanNetV2(Dataset):
         idx //= self.loop
         xyz, col, norm, lbl = self.datas[idx]
 
+        if torch.is_tensor(xyz):
+            xyz = xyz.detach().cpu().numpy()
+        if torch.is_tensor(col):
+            col = col.detach().cpu().numpy()
+        if torch.is_tensor(norm):
+            norm = norm.detach().cpu().numpy()
+        if torch.is_tensor(lbl):
+            lbl = lbl.detach().cpu().numpy()
+
         if self.train_geom_transform is not None:
             data_dict = {"coord": xyz, "normal": norm}
             data_dict = self.train_geom_transform(data_dict)
             xyz = data_dict["coord"]
             norm = data_dict["normal"]
+
+        xyz = torch.from_numpy(xyz).float()
+        col = torch.from_numpy(col).float()
+        norm = torch.from_numpy(norm).float()
+        lbl = torch.from_numpy(lbl).long()
         xyz = xyz - xyz.min(dim=0).values
 
         # here grid size is assumed 0.02, so estimated downsampling ratio is ~1.5 (2.5 / 1.5 = 1.66) 
@@ -234,9 +248,9 @@ class ScanNetV2(Dataset):
         norm = norm[indices]
 
         if self.train_color_transform is not None:
-            data_dict = {"color": col}
+            data_dict = {"color": col.numpy()}
             data_dict = self.train_color_transform(data_dict)
-            col = data_dict["color"]
+            col = torch.from_numpy(data_dict["color"]).float()
         else:
             col = col / 255.0
         if torch.rand(()) < 0.2:
