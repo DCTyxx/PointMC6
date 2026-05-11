@@ -287,6 +287,23 @@ class ScanNetV2(Dataset):
         idx //= self.loop
         xyz, col, norm, lbl = self.datas[idx]
 
+        if isinstance(xyz, np.ndarray):
+            xyz = torch.from_numpy(xyz).float()
+        else:
+            xyz = xyz.float()
+        if isinstance(col, np.ndarray):
+            col = torch.from_numpy(col).float()
+        else:
+            col = col.float()
+        if isinstance(norm, np.ndarray):
+            norm = torch.from_numpy(norm).float()
+        else:
+            norm = norm.float()
+        if isinstance(lbl, np.ndarray):
+            lbl = torch.from_numpy(lbl).long()
+        else:
+            lbl = lbl.long()
+
         # 数据增强，旋转
         # angle = random.random() * 2 * math.pi
         # cos, sin = math.cos(angle), math.sin(angle)
@@ -297,10 +314,10 @@ class ScanNetV2(Dataset):
         # xyz = self.els(xyz) # 弹性形变数据增强
         # xyz -= xyz.min(axis=0)[0]
         
-        xyz = torch.from_numpy(xyz).float()
-        col = torch.from_numpy(col).float()
-        norm = torch.from_numpy(norm).float()
-        lbl = torch.from_numpy(lbl).long()
+        # xyz = torch.from_numpy(xyz).float()
+        # col = torch.from_numpy(col).float()
+        # norm = torch.from_numpy(norm).float()
+        # lbl = torch.from_numpy(lbl).long()
 
         indices = grid_subsampling_test(xyz, 0.02, 2.5 / 1.5, pick=pick)
         xyz = xyz[indices]
