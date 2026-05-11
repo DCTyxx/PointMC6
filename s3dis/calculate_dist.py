@@ -14,7 +14,7 @@ from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 
 from backbone.model import SegSemHead, PointMC
-from backbone.camera_outside import merge_cam_points
+from backbone.camera import merge_cam_points
 from s3dis.configs import model_configs
 from s3dis.dataset_base import S3DIS, s3dis_collate_fn
 from utils.config import EasyConfig

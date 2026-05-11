@@ -13,7 +13,7 @@ from torch.cuda.amp import GradScaler, autocast
 from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
-from backbone.model import ClsHead, PointMC
+from backbone.campoint.model import ClsHead, PointMC
 
 from scanobjectnn.configs import model_configs
 from scanobjectnn.dataset import ScanObjectNN, scanobjectnn_collate_fn

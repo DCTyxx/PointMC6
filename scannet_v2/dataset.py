@@ -120,7 +120,7 @@ class ScanNetV2(Dataset):
                  grid_size=[0.04, 0.08, 0.16, 0.32], # 每层体素大小
                  alpha=0.,
                  batch_size=8,
-                 cam_opts: CameraOptions = CameraOptions.default()
+                 cam_opts: CameraOptions = CameraOptions.default(cam_gen_method='center')
         ):
         
 

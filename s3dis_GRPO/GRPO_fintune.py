@@ -25,7 +25,7 @@ from tqdm import tqdm
 from backbone.model import PointMC
 from backbone.Fintune_model import GRPOModel
 from backbone.Fintune_task_head import SegSemHead_cur
-from backbone.camera_outside import merge_cam_points
+from backbone.camera import merge_cam_points
 from s3dis_GRPO.configs import model_configs
 from s3dis_GRPO.GRPO_dataset import S3DIS, s3dis_collate_fn, s3dis_test_collate_fn
 from utils.config import EasyConfig

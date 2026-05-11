@@ -2,7 +2,7 @@ import __init__
 
 import torch
 
-from backbone.camera_outside import CameraOptions
+from backbone.camera import CameraOptions
 from backbone.mamba_ssm.models import MambaConfig
 from utils.config import EasyConfig
 
@@ -18,7 +18,7 @@ class ModelNet40Config(EasyConfig):
 
         self.weight = [889/625, 889/106, 889/515, 889/173, 889/572, 889/335, 889/64, 889/197, 1, 889/167, 889/79, 889/137, 889/200, 889/109, 889/200, 889/149, 889/171, 889/155, 889/145, 889/124, 889/149, 889/284, 889/465, 889/200, 889/88, 889/231, 889/239, 889/104, 889/115, 889/128, 889/680, 889/124, 889/90, 889/392, 889/163, 889/344, 889/267, 889/475, 889/87, 889/103]
         self.n_cameras = 8
-        self.cam_opts = CameraOptions.default(n_cameras=self.n_cameras)
+        self.cam_opts = CameraOptions.default(n_cameras=self.n_cameras, cam_gen_method='cycle')
         self.alpha = 0.1
         if self.alpha == 0:
             self.cam_opts.n_cameras = 1

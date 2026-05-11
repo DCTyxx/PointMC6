@@ -8,7 +8,7 @@ import h5py
 import torch
 from torch.utils.data import Dataset
 
-from backbone.camera_outside import CameraOptions, CameraHelper, make_cam_points, merge_cam_points, fps_sample
+from backbone.camera import CameraOptions, CameraHelper, make_cam_points, merge_cam_points, fps_sample
 
 from backbone.serialization import Point
 
@@ -56,7 +56,7 @@ class ScanObjectNN(Dataset):
                  alpha=0.,
                  batch_size=32,
                  data_name = 'PB_T50_RS',
-                 cam_opts: CameraOptions = CameraOptions.default(),
+                 cam_opts: CameraOptions = CameraOptions.default(cam_gen_method='cycle'),
                  ):
         dataset_dir = Path(dataset_dir)
 

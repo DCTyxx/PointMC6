@@ -1,6 +1,6 @@
 import __init__
 import torch
-from backbone.camera_outside import CameraOptions
+from backbone.camera import CameraOptions
 from backbone.mamba_ssm.models import MambaConfig
 from utils.config import EasyConfig
 
@@ -11,7 +11,7 @@ class LidarConfig(EasyConfig):
         self.name = 'LidarConfig'
         self.k = [24, 24, 24, 24]
         self.grid_size = [0.04, 0.08, 0.16]
-        self.cam_opts = CameraOptions.default(n_cameras=128)
+        self.cam_opts = CameraOptions.default(n_cameras=128, cam_gen_method='center')
         self.alpha = 0.1
         if self.alpha == 0:
             self.cam_opts.n_cameras = 1  # whatever
@@ -23,7 +23,7 @@ class LidarWarmupConfig(EasyConfig):
         self.name = 'LidarWarmupConfig'
         self.k = [24, 24, 24, 24]
         self.grid_size = [0.04, 0.08, 0.16]
-        self.cam_opts = CameraOptions.default(n_cameras=128)
+        self.cam_opts = CameraOptions.default(n_cameras=128, cam_gen_method='center')
         self.alpha = 0.1
         if self.alpha == 0:
             self.cam_opts.n_cameras = 1  # whatever

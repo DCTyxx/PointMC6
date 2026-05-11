@@ -10,7 +10,7 @@ from pathlib import Path
 from plyfile import PlyData
 from torch.utils.data import Dataset
 
-from backbone.camera_outside import CameraOptions, CameraHelper, make_cam_points, merge_cam_points
+from backbone.camera import CameraOptions, CameraHelper, make_cam_points, merge_cam_points
 
 def load_data(path: str):
     """
@@ -225,7 +225,7 @@ class Lidar_Point(Dataset):
         grid_size=[0.08, 0.16, 0.32],
         alpha=0.,
         batch_size=8,
-        cam_opts: CameraOptions = CameraOptions.default(),
+        cam_opts: CameraOptions = CameraOptions.default(cam_gen_method='cycle'),
         device='cuda',
         fold_idx=0, # 折叠索引
         fold_list="/home/xxyu/project/PointMC4-distillation/lidarnet/splits/kfold_5", # 折叠列表

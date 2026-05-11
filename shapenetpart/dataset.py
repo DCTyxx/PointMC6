@@ -9,7 +9,7 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-from backbone.camera_outside import CameraOptions, CameraHelper, make_cam_points, merge_cam_points
+from backbone.camera import CameraOptions, CameraHelper, make_cam_points, merge_cam_points
 from utils.subsample import random_sample
 
 from backbone.serialization import Point
@@ -113,7 +113,7 @@ class ShapeNetPartNormalTest(Dataset):
                  n_samples=[2048, 512, 192, 64],
                  alpha=0.,
                  batch_size=8,
-                 cam_opts: CameraOptions = CameraOptions.default(),
+                 cam_opts: CameraOptions = CameraOptions.default(cam_gen_method='cycle'),
                  ) -> None:
         super().__init__()
         self.k = k
@@ -197,7 +197,7 @@ class ShapeNetPartNormal(Dataset):
                  n_samples=[2048, 512, 192, 64],
                  alpha=0.,
                  batch_size=8,
-                 cam_opts: CameraOptions = CameraOptions.default(),
+                 cam_opts: CameraOptions = CameraOptions.default(cam_gen_method='cycle'),
                  ):
         self.train = train
         self.presample = presample

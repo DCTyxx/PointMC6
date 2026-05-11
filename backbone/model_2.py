@@ -6,7 +6,7 @@ from timm.models.layers import DropPath
 from torch.nn.init import trunc_normal_
 from torch.utils.checkpoint import checkpoint
 
-from backbone.camera_outside import CameraPoints
+from backbone.camera import CameraPoints
 from backbone.mamba_ssm.models import MambaConfig
 from backbone.modules import InvResMLP, LocalAggregation, GlobalPerceptionModule, GPM_Dist
 from backbone.hyperc_modules import HyperbolicPolarAggregationV4 as HyperbolicCurvature

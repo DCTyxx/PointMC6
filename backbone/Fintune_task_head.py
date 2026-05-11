@@ -5,7 +5,7 @@ import torch
 from einops import repeat, rearrange
 from torch.nn.init import trunc_normal_
 
-from backbone.camera_outside import CameraPoints
+from backbone.camera import CameraPoints
 from backbone.model import PointMC
 from backbone.hyperc_modules import HyperbolicCurvatureBlockV4 as HyperbolicCurvature
     

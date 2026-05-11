@@ -14,7 +14,7 @@ from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 
 from backbone.model_info import PointMC, ClsHead
-from backbone.camera_outside import merge_cam_points
+from backbone.camera import merge_cam_points
 from modelnet40.configs import model_configs
 from modelnet40.dataset import ModelNet40, modelnet40_collate_fn
 from utils.config import EasyConfig

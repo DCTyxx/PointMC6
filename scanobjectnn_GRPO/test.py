@@ -12,7 +12,7 @@ from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 
-from backbone.camera_outside import merge_cam_points
+from backbone.camera import merge_cam_points
 from backbone.model_info import ClsHead, PointMC
 from scanobjectnn.configs import model_configs
 from scanobjectnn.dataset import ScanObjectNN, scanobjectnn_collate_fn

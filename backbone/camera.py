@@ -199,18 +199,18 @@ class CameraOptions(dict):
     use_shelter: bool = False
     # camera sampler, ['random', 'fps', ...]
     cam_sampler: str = 'fps'
-    # generate camera method, ['centroid', 'farthest']
-    cam_gen_method: str = 'centroid'
+    # generate camera method, ['center', 'cycle', 'farthest']; 'centroid' is kept as an alias of 'center'.
+    cam_gen_method: str = 'center'
 
     @classmethod
-    def default(cls, n_cameras=4):
+    def default(cls, n_cameras=4, cam_gen_method='center'):
         return CameraOptions(
             n_cameras=n_cameras,
             cam_fovy=120.0,
             cam_field_size=[512, 512],
             use_shelter=False,
             cam_sampler='fps',
-            cam_gen_method='centroid'
+            cam_gen_method=cam_gen_method
         )
 
     def __str__(self):
@@ -251,18 +251,27 @@ class CameraPoints(object):
     def keys(self):
         return self.__dict__.keys()
 
-    def to_cuda(self, non_blocking=True):
+    def to_cuda(self, device=None, non_blocking=True):
         keys = self.keys()
         for key in keys:
             item = self.__get_attr__(key)
             if isinstance(item, torch.Tensor):
-                item = item.cuda(non_blocking=non_blocking)
+                if device is not None:
+                    item = item.to(device, non_blocking=non_blocking)
+                else:
+                    item = item.cuda(non_blocking=non_blocking)
             if isinstance(item, list):
                 for i in range(len(item)):
                     if isinstance(item[i], torch.Tensor):
-                        item[i] = item[i].cuda(non_blocking=non_blocking)
+                        if device is not None:
+                            item[i] = item[i].to(device, non_blocking=non_blocking)
+                        else:
+                            item[i] = item[i].cuda(non_blocking=non_blocking)
             self.__update_attr__(key, item)
-        self.device = 'cuda'
+        if device is not None:
+            self.device = device
+        else:
+            self.device = 'cuda'
 
     @property
     def layer_idx(self):
@@ -328,6 +337,10 @@ class CameraPoints(object):
     def cam_extr(self):
         return self.__get_attr__('cam_extr')
 
+    @property
+    def camera_positions(self):
+        return self.__get_attr__('camera_positions')
+
 
     @property
     def offset(self):
@@ -354,15 +367,22 @@ class CameraPoints(object):
 def generate_cameras(xyz, opt: CameraOptions):
     """
     :param xyz: [N, 3]
-    :return: n_cameras*2 cameras
+    :return: cameras, intrinsics, extrinsics according to opt.cam_gen_method
     """
-
-    return generate_cameras_by_centroid(xyz, opt)
+    method = getattr(opt, 'cam_gen_method', 'center')
+    if method in ('center', 'centroid'):
+        return generate_cameras_by_center(xyz, opt)
+    if method == 'farthest':
+        return generate_cameras_by_farthest(xyz, opt)
+    if method == 'cycle':
+        camera_positions, _ = generate_spiral_cameras(xyz, n_cameras=opt.n_cameras * 2, radius=0.5)
+        return [], None, None, camera_positions
+    raise ValueError(f'Unknown camera generation method: {method}')
 
 
 
 @torch.no_grad()
-def generate_cameras_by_centroid(xyz, opt):
+def generate_cameras_by_center(xyz, opt):
     """
     :param xyz: [N, 3]
     :return: n_cameras*2 cameras
@@ -415,6 +435,10 @@ def generate_cameras_by_centroid(xyz, opt):
     return cameras_all, cam_intr, cam_extr
 
 
+def generate_cameras_by_centroid(xyz, opt):
+    return generate_cameras_by_center(xyz, opt)
+
+
 @torch.no_grad()
 def generate_cameras_by_farthest(xyz, opt):
     """
@@ -456,6 +480,78 @@ def generate_cameras_by_farthest(xyz, opt):
     return cameras_all, cam_intr, cam_extr
 
 
+@torch.no_grad()
+def generate_spiral_cameras(xyz, n_cameras=16, radius=2.0):
+    """
+    Generate cycle cameras on a golden spiral around the point-cloud center.
+    """
+    center = torch.mean(xyz, dim=0)
+    phi = (1 + np.sqrt(5)) / 2
+    indices = torch.arange(n_cameras, device=xyz.device, dtype=torch.float32)
+    denom = max(n_cameras - 1, 1)
+
+    y = 1 - (indices / float(denom)) * 2
+    radius_at_y = torch.sqrt((1 - y * y).clamp(min=0))
+    theta = 2 * np.pi * indices / phi
+
+    x = torch.cos(theta) * radius_at_y
+    z = torch.sin(theta) * radius_at_y
+    camera_positions = torch.stack([x, y, z], dim=1) * radius + center
+
+    def build_view_matrix(position):
+        forward = F.normalize(center - position, dim=0)
+        up = torch.tensor([0, 1, 0], dtype=torch.float32, device=xyz.device)
+        right = torch.cross(up, forward, dim=0)
+        if torch.norm(right) < 1e-6:
+            up = torch.tensor([1, 0, 0], dtype=torch.float32, device=xyz.device)
+            right = torch.cross(up, forward, dim=0)
+        right = F.normalize(right, dim=0)
+        up = torch.cross(forward, right, dim=0)
+        return torch.stack([right, up, forward], dim=0)
+
+    rotation_matrices = torch.stack([build_view_matrix(pos) for pos in camera_positions])
+    points_centered = xyz.unsqueeze(0) - camera_positions.unsqueeze(1)
+    camera_coords = torch.bmm(points_centered, rotation_matrices.transpose(1, 2))
+    depths = camera_coords[..., 2]
+    return camera_positions, depths
+
+
+@torch.no_grad()
+def project_points_to_cycle_camera(xyz, camera_positions, image_width=512, image_height=512, focal_length=120):
+    """
+    Project points to cycle cameras and return [N, C, 2], [N, C], [N, C].
+    """
+    n_cameras = camera_positions.shape[0]
+    center = torch.mean(xyz, dim=0)
+
+    cx = image_width / 2
+    cy = image_height / 2
+    fx = fy = focal_length
+
+    forward = F.normalize(center.unsqueeze(0) - camera_positions, dim=1)
+    global_up = torch.tensor([0, 1, 0], dtype=torch.float32, device=xyz.device).expand(n_cameras, -1)
+    right = torch.cross(global_up, forward, dim=1)
+    near_parallel = torch.norm(right, dim=1) < 1e-6
+    if near_parallel.any():
+        alt_up = torch.tensor([1, 0, 0], dtype=torch.float32, device=xyz.device).expand(n_cameras, -1)
+        right[near_parallel] = torch.cross(alt_up[near_parallel], forward[near_parallel], dim=1)
+    right = F.normalize(right, dim=1)
+    up = torch.cross(forward, right, dim=1)
+    rotation_matrices = torch.stack([right, up, forward], dim=2)
+
+    points_centered = xyz.unsqueeze(1) - camera_positions.unsqueeze(0)
+    points_cam = torch.einsum('nci,cij->ncj', points_centered, rotation_matrices.transpose(1, 2))
+    depths = points_cam[:, :, 2]
+
+    z_mask = depths > 0
+    safe_z = torch.where(z_mask, depths, torch.ones_like(depths))
+    x_proj = (points_cam[:, :, 0] * fx / safe_z) + cx
+    y_proj = (points_cam[:, :, 1] * fy / safe_z) + cy
+    pixel_coords = torch.stack([x_proj, y_proj], dim=-1)
+    valid_mask = (x_proj >= 0) & (x_proj < image_width) & (y_proj >= 0) & (y_proj < image_height) & z_mask
+    return pixel_coords, depths, valid_mask
+
+
 class CameraHelper:
     def __init__(self,
                  opt: CameraOptions = None,
@@ -463,7 +559,7 @@ class CameraHelper:
                  device: str = 'cuda',
                  **kwargs):
         if opt is None:
-            opt = CameraOptions.default()
+            opt = CameraOptions.default(cam_gen_method='cycle')
         self.opt = opt
         self.batch_size = batch_size
         self.device = device
@@ -485,26 +581,46 @@ class CameraHelper:
         :return: [N, 3]
         """
         assert len(xyz.shape) == 2
+        method = getattr(self.opt, 'cam_gen_method', 'center')
         n_cameras = self.opt.n_cameras
-        if n_cameras * 2 < cam_batch:
-            cam_batch = n_cameras * 2
         cam_width, cam_height = self.opt.cam_field_size
         use_shelter = self.opt.use_shelter
         if scale > 0:
-            # recommend to use scaler
             xyz_scaled = points_scaler(xyz.unsqueeze(0), scale=scale).squeeze(0)
         else:
             xyz_scaled = xyz
-        cam_all, cam_intr, cam_extr = generate_cameras(xyz_scaled, self.opt)
-        self.cam_points.__update_attr__('orbit_cameras', cam_all)
 
+        if method == 'cycle':
+            camera_positions, _ = generate_spiral_cameras(xyz_scaled, n_cameras=n_cameras * 2, radius=0.5)
+            _, depths, visible_camera = project_points_to_cycle_camera(
+                xyz_scaled,
+                camera_positions,
+                image_width=cam_width,
+                image_height=cam_height,
+            )
+            self.cam_points.__update_attr__('visible', visible_camera.unsqueeze(0).float())
+            self.cam_points.__update_attr__('depths', depths)
+            self.cam_points.__update_attr__('f_cam', visible_camera.float())
+            self.cam_points.__update_attr__('camera_positions', camera_positions.unsqueeze(0))
+            return
+
+        cam_result = generate_cameras(xyz_scaled, self.opt)
+        cam_all, cam_intr, cam_extr = cam_result[:3]
+        self.cam_points.__update_attr__('orbit_cameras', cam_all)
+        self.cam_points.__update_attr__('cam_intr', cam_intr)
+        self.cam_points.__update_attr__('cam_extr', cam_extr)
+        self.cam_points.__update_attr__('camera_positions', cam_extr[:, :3, 3].unsqueeze(0))
+
+        total_cameras = cam_intr.shape[0]
+        cam_batch = min(cam_batch, total_cameras)
         extent = 1.3
         uv_all, depths_all, visible_all = [], [], []
-        for j in range(n_cameras * 2 // cam_batch):
+        for start in range(0, total_cameras, cam_batch):
+            end = min(start + cam_batch, total_cameras)
             uv, depths = project_points(
                 xyz_scaled,
-                cam_intr[cam_batch*j:cam_batch*j+cam_batch],
-                cam_extr[cam_batch*j:cam_batch*j+cam_batch],
+                cam_intr[start:end],
+                cam_extr[start:end],
                 cam_width,
                 cam_height,
                 nearest=0,
@@ -515,8 +631,8 @@ class CameraHelper:
             if use_shelter:
                 mW, mH = int(extent * cam_width) + 1, int(extent * cam_height) + 1
                 bucket_size = (mH + 1) * (mW + 1)
-                bucket = torch.zeros([bucket_size * n_cameras * 2])
-                offset = torch.arange(0, cam_batch, 1, device=xyz.device)
+                bucket = torch.zeros([bucket_size * (end - start)], device=xyz.device)
+                offset = torch.arange(0, end - start, 1, device=xyz.device)
                 uv, depths, visible = shelter_points(uv, depths, mW, mH, offset=offset, bucket=bucket)
             else:
                 visible = (depths != 0).int()
@@ -531,7 +647,6 @@ class CameraHelper:
         self.cam_points.__update_attr__('depths', depths)
         self.cam_points.__update_attr__('visible', visible)
         self.cam_points.__update_attr__('f_cam', visible.squeeze().float())
-
 
 def calc_distance_scaler(full_p):
     # estimating a distance in Euclidean space as the scaler by random fps

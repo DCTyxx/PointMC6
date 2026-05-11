@@ -1,14 +1,13 @@
 import __init__
 
-import math
-import random
 from pathlib import Path
 
 import h5py
 import torch
 from torch.utils.data import Dataset
 
-from backbone.camera_outside import CameraOptions, CameraHelper, make_cam_points, merge_cam_points, fps_sample
+from backbone.camera import CameraOptions, CameraHelper, make_cam_points, merge_cam_points, fps_sample
+from backbone.data_augmentation import Compose
 
 from backbone.serialization import Point
 
@@ -56,7 +55,7 @@ class ScanObjectNN(Dataset):
                  alpha=0.,
                  batch_size=32,
                  data_name = 'PB_T50_RS',
-                 cam_opts: CameraOptions = CameraOptions.default(),
+                 cam_opts: CameraOptions = CameraOptions.default(cam_gen_method='cycle'),
                  ):
         dataset_dir = Path(dataset_dir)
 
@@ -81,6 +80,14 @@ class ScanObjectNN(Dataset):
         self.alpha = alpha
         self.batch_size = batch_size
         self.cam_opts = cam_opts
+        self.train_transform = Compose([
+            dict(type='RandomRotate', angle=[-1, 1], axis='y', always_apply=True),
+            dict(type='RandomScale', scale=[0.9, 1.1], anisotropic=True),
+            dict(type='RandomJitter', sigma=0.01, clip=0.03),
+            dict(type='RandomShift', shift=[-0.05, 0.05], p=0.5),
+            dict(type='RandomPointDropout', max_dropout_ratio=0.2, p=0.3),
+            dict(type='RandomShuffle'),
+        ]) if self.train else None
 
 
         f = h5py.File(self.data_path, 'r')
@@ -95,14 +102,10 @@ class ScanObjectNN(Dataset):
         xyz = self.datas[idx]
         label = self.label[idx]
 
-        if self.train:
-            angle = random.random() * 2 * math.pi
-            cos, sin = math.cos(angle), math.sin(angle)
-            rotmat = torch.tensor([[cos, 0, sin], [0, 1, 0], [-sin, 0, cos]])
-            scale = torch.rand((3,)) * 0.2 + 0.9
-            rotmat = torch.diag(scale) @ rotmat
-            xyz = xyz @ rotmat
-            xyz = xyz[torch.randperm(xyz.shape[0])]
+        if self.train and self.train_transform is not None:
+            data_dict = {"coord": xyz}
+            data_dict = self.train_transform(data_dict)
+            xyz = data_dict["coord"].float()
 
         label = label.unsqueeze(0)
         if self.train:

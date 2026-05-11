@@ -2,7 +2,7 @@ import __init__
 
 import torch
 
-from backbone.camera_outside import CameraOptions
+from backbone.camera import CameraOptions
 from backbone.mamba_ssm.models import MambaConfig
 from utils.config import EasyConfig
 
@@ -15,7 +15,7 @@ class ModelNet40Config(EasyConfig):
         self.n_samples = [2048, 512, 128]
         self.num_points = 2048
         self.n_cameras = 8
-        self.cam_opts = CameraOptions.default(n_cameras=self.n_cameras)
+        self.cam_opts = CameraOptions.default(n_cameras=self.n_cameras, cam_gen_method='cycle')
         self.alpha = 0.1
         if self.alpha == 0:
             self.cam_opts.n_cameras = 1  # whatever

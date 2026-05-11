@@ -16,7 +16,7 @@ class ModelNet40Config(EasyConfig):
         self.n_samples = [1024, 256, 64]
         self.num_points = 1024
         self.n_cameras = 8
-        self.cam_opts = CameraOptions.default(n_cameras=self.n_cameras)
+        self.cam_opts = CameraOptions.default(n_cameras=self.n_cameras, cam_gen_method='cycle')
 
         self.weight = [889/625, 889/106, 889/515, 889/173, 889/572, 889/335, 889/64, 889/197, 1, 889/167, 889/79, 889/137, 889/200, 889/109, 889/200, 889/149, 889/171, 889/155, 889/145, 889/124, 889/149, 889/284, 889/465, 889/200, 889/88, 889/231, 889/239, 889/104, 889/115, 889/128, 889/680, 889/124, 889/90, 889/392, 889/163, 889/344, 889/267, 889/475, 889/87, 889/103]
 

@@ -48,17 +48,18 @@ class CameraOptions(dict):
     use_shelter: bool = False
     # camera sampler, ['random', 'fps', ...] 相机采样器
     cam_sampler: str = 'fps'
+    # generate camera method, ['cycle', 'center']; 'centroid' is kept as an alias of 'center'.
     cam_gen_method: str = 'cycle'
 
     @classmethod
-    def default(cls, n_cameras=8):
+    def default(cls, n_cameras=8, cam_gen_method='cycle'):
         return CameraOptions(
             n_cameras=n_cameras,
             cam_fovy=120.0,
             cam_field_size=[512, 512],
             use_shelter=False,
             cam_sampler='fps',
-            cam_gen_method='cycle'
+            cam_gen_method=cam_gen_method
         )
 
     def __str__(self):
@@ -184,6 +185,10 @@ class CameraPoints(object):
     @property
     def cam_extr(self):
         return self.__get_attr__('cam_extr')
+
+    @property
+    def camera_positions(self):
+        return self.__get_attr__('camera_positions')
     
     @property
     def offset(self):
@@ -231,8 +236,9 @@ def generate_spiral_cameras(xyz, n_cameras=16, radius=2.0):
     indices = torch.arange(n_cameras, device=xyz.device)
     
     # 计算球面坐标
-    y = 1 - (indices / float(n_cameras - 1)) * 2  # y从1变化到-1
-    radius_at_y = torch.sqrt(1 - y * y)  # 在当前y值的圆半径
+    denom = max(n_cameras - 1, 1)
+    y = 1 - (indices / float(denom)) * 2  # y从1变化到-1
+    radius_at_y = torch.sqrt((1 - y * y).clamp(min=0))  # 在当前y值的圆半径
     
     theta = 2 * np.pi * indices / phi  # 黄金角旋转
     
@@ -249,9 +255,12 @@ def generate_spiral_cameras(xyz, n_cameras=16, radius=2.0):
         forward = center - position  # 摄像头朝向中心
         forward = forward / torch.norm(forward)
         up = torch.tensor([0,1,0], dtype=torch.float32, device=xyz.device)  # 全局上方向
-        right = torch.cross(up, forward)
+        right = torch.cross(up, forward, dim=0)
+        if torch.norm(right) < 1e-6:
+            up = torch.tensor([1,0,0], dtype=torch.float32, device=xyz.device)
+            right = torch.cross(up, forward, dim=0)
         right = right / torch.norm(right)
-        up = torch.cross(forward, right)
+        up = torch.cross(forward, right, dim=0)
         return torch.stack([right, up, forward], dim=0)  # [3,3]旋转矩阵
 
     # 4. 批量计算所有相机的变换矩阵
@@ -297,6 +306,10 @@ def project_points_to_camera(xyz, camera_positions, image_width=512, image_heigh
     # 计算相机坐标系
     global_up = torch.tensor([0, 1, 0], dtype=torch.float32, device=xyz.device).expand(n_cameras, -1)
     right = torch.cross(global_up, forward, dim=1)
+    near_parallel = torch.norm(right, dim=1) < 1e-6
+    if near_parallel.any():
+        alt_up = torch.tensor([1, 0, 0], dtype=torch.float32, device=xyz.device).expand(n_cameras, -1)
+        right[near_parallel] = torch.cross(alt_up[near_parallel], forward[near_parallel], dim=1)
     right = F.normalize(right, dim=1)
     up = torch.cross(forward, right, dim=1)
     
@@ -348,7 +361,7 @@ class CameraHelper:
                  device: str = 'cuda',
                  **kwargs):
         if opt is None:
-            opt = CameraOptions.default()
+            opt = CameraOptions.default(cam_gen_method='cycle')
         self.opt = opt
         self.batch_size = batch_size
         self.device = device
@@ -370,7 +383,20 @@ class CameraHelper:
         :return: [N, 3]
         """
         assert len(xyz.shape) == 2
+        method = getattr(self.opt, 'cam_gen_method', 'cycle')
         n_cameras = self.opt.n_cameras
+
+        if method in ('center', 'centroid', 'farthest'):
+            from backbone.camera import CameraHelper as CenterCameraHelper
+            center_helper = CenterCameraHelper(opt=self.opt, batch_size=self.batch_size, device=self.device)
+            center_helper.projects(xyz, scale=scale, cam_batch=cam_batch)
+            center_points = center_helper.cam_points
+            for key in center_points.keys():
+                self.cam_points.__update_attr__(key, center_points.__get_attr__(key))
+            return
+
+        if method != 'cycle':
+            raise ValueError(f'Unknown camera generation method: {method}')
 
         if scale > 0:
             # recommend to use scaler
@@ -378,14 +404,19 @@ class CameraHelper:
         else:
             xyz_scaled = xyz
 
-        camera_positions, _ = generate_spiral_cameras(xyz_scaled,n_cameras=n_cameras*2,radius=0.5)
-        _, depths, visible_camera = project_points_to_camera(xyz_scaled, camera_positions)
+        cam_width, cam_height = self.opt.cam_field_size
+        camera_positions, _ = generate_spiral_cameras(xyz_scaled, n_cameras=n_cameras * 2, radius=0.5)
+        _, depths, visible_camera = project_points_to_camera(
+            xyz_scaled,
+            camera_positions,
+            image_width=cam_width,
+            image_height=cam_height,
+        )
 
-        # 将相机位置和深度值存储在cam_points中
         self.cam_points.__update_attr__('visible', visible_camera.unsqueeze(0).float())
+        self.cam_points.__update_attr__('depths', depths)
         self.cam_points.__update_attr__('f_cam', visible_camera.float())
         self.cam_points.__update_attr__('camera_positions', camera_positions.unsqueeze(0))
-
 
 def calc_distance_scaler(full_p):
     # estimating a distance in Euclidean space as the scaler by random fps

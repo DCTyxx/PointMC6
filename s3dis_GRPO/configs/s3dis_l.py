@@ -2,7 +2,7 @@ import __init__
 
 import torch
 
-from backbone.camera_outside import CameraOptions
+from backbone.camera import CameraOptions
 from backbone.mamba_ssm.models import MambaConfig
 from utils.config import EasyConfig
 
@@ -14,7 +14,7 @@ class S3disConfig(EasyConfig):
         self.k = [24, 24, 24, 24]
         self.grid_size = [0.08, 0.16, 0.32]
         self.voxel_max = 30000
-        self.cam_opts = CameraOptions.default(n_cameras=64)
+        self.cam_opts = CameraOptions.default(n_cameras=64, cam_gen_method='cycle')
         self.alpha = 0.1
         if self.alpha == 0:
             self.cam_opts.n_cameras = 1  # whatever
@@ -27,7 +27,7 @@ class S3disWarmupConfig(EasyConfig):
         self.k = [24, 24, 24, 24]
         self.grid_size = [0.08, 0.16, 0.32]
         self.voxel_max = 30000
-        self.cam_opts = CameraOptions.default(n_cameras=64)
+        self.cam_opts = CameraOptions.default(n_cameras=64, cam_gen_method='cycle')
         self.alpha = 0.1
         if self.alpha == 0:
             self.cam_opts.n_cameras = 1  # whatever

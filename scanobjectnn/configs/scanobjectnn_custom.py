@@ -2,7 +2,7 @@ import __init__
 
 import torch
 
-from backbone.camera_outside import CameraOptions
+from backbone.camera import CameraOptions
 from backbone.mamba_ssm.models import MambaConfig
 from utils.config import EasyConfig
 
@@ -16,7 +16,7 @@ class ScanObjectNNConfig(EasyConfig):
         self.n_samples = [1024, 256, 64]
         self.num_points = 1024
         self.n_cameras = 8
-        self.cam_opts = CameraOptions.default(n_cameras=self.n_cameras)
+        self.cam_opts = CameraOptions.default(n_cameras=self.n_cameras, cam_gen_method='cycle')
 
         self.weight = [1585/298, 1585/794, 1585/406, 1585/1344, 1585/1585, 1585/592, 1585/678, 1585/892, 1585/1084, 1585/922, 1585/564, 1585/405, 1585/469, 1585/1058, 1585/325]
         

@@ -14,7 +14,7 @@ from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 
 from backbone.model_info import PointMC, SegPartHead
-from backbone.camera_outside import merge_cam_points
+from backbone.camera import merge_cam_points
 from shapenetpart.configs import model_configs
 from shapenetpart.dataset import ShapeNetPartNormalTest, shapenetpart_collate_fn, get_ins_mious, ShapeNetPartNormal
 from utils.config import EasyConfig

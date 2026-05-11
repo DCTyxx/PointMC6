@@ -6,7 +6,7 @@ import torch.nn as nn
 from timm.models.layers import DropPath
 from torch.utils.checkpoint import checkpoint
 
-from backbone.camera_outside import CameraOptions
+from backbone.camera import CameraOptions
 from backbone.mamba_ssm.custom.order import Order
 from backbone.mamba_ssm.models import MambaConfig, MixerModel
 from utils.cutils import knn_edge_maxpooling

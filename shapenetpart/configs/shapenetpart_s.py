@@ -14,7 +14,7 @@ class ShapeNetPartConfig(EasyConfig):
         self.k = [32, 32, 32, 32]
         self.n_samples = [2048, 512, 192, 64]
         self.voxel_max = 2048
-        self.cam_opts = CameraOptions.default(n_cameras=64)
+        self.cam_opts = CameraOptions.default(n_cameras=64, cam_gen_method='cycle')
         self.alpha = 0.1
         if self.alpha == 0:
             self.cam_opts.n_cameras = 1  # whatever

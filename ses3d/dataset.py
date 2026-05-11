@@ -8,7 +8,7 @@ import torch
 from torch.utils.data import Dataset
 
 # 开始附魔
-from backbone.camera_outside import CameraOptions, CameraHelper, make_cam_points, merge_cam_points
+from backbone.camera import CameraOptions, CameraHelper, make_cam_points, merge_cam_points
 
 def fnv_hash_vec(arr):
     """
@@ -281,7 +281,7 @@ class ESGT(Dataset):
         grid_size=[0.08, 0.16, 0.32],
         alpha=0.,
         batch_size=8,
-        cam_opts: CameraOptions = CameraOptions.default(),
+        cam_opts: CameraOptions = CameraOptions.default(cam_gen_method='cycle'),
         device='cuda'
     ):
         
@@ -478,7 +478,7 @@ class ESGT_test(Dataset):
         grid_size=[0.08, 0.16, 0.32],
         alpha=0.,
         batch_size=8,
-        cam_opts: CameraOptions = CameraOptions.default(),
+        cam_opts: CameraOptions = CameraOptions.default(cam_gen_method='cycle'),
         device='cuda'
     ):
         

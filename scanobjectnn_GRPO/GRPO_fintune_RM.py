@@ -175,7 +175,7 @@ def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, schedul
             optimizer.step()
 
         # EMA old policy should be updated after the final parameter update.
-        maybe_update_old_model_after_step(cfg, model)
+        # maybe_update_old_model_after_step(cfg, model)
 
         m.update(pred.detach(), target)
         loss_meter.update(loss.detach())
@@ -470,7 +470,7 @@ if __name__ == '__main__':
     # for prepare
     parser.add_argument('--exp', type=str, required=False, default='scanobjectnn')
     parser.add_argument('--mode', type=str, required=False, default='finetune', choices=['train', 'finetune', 'resume'])
-    parser.add_argument('--ckpt', type=str, required=False, default='/home/xxyu/project/PointMC6/exp/scanobjectnn-018-l-0.05-origin-5-GRPO_ckpt/best.ckpt')
+    parser.add_argument('--ckpt', type=str, required=False, default='/home/xxyu/project/PointMC6/exp/scanobjectnn-018-l-0.05-origin-5-GRPO_ckpt/best_8990.ckpt')
     parser.add_argument('--seed', type=int, required=False, default=np.random.randint(1, 10000))
     parser.add_argument('--model_size', type=str, required=False, default='l', choices=['l'])
 
@@ -521,7 +521,7 @@ if __name__ == '__main__':
     parser.add_argument('--reward_warmup_steps', type=int, default=200)
 
     # classification GRPO reward
-    parser.add_argument('--reward_mode', type=str, default='r3', choices=['base', 'r3'])
+    parser.add_argument('--reward_mode', type=str, default='base', choices=['base', 'r3'])
     parser.add_argument('--grpo_weight', type=float, default=0.01)
     parser.add_argument('--epsilon', type=float, default=0.2)
     parser.add_argument('--grpo_hard_lambda', type=float, default=0.5)
