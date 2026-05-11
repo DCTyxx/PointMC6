@@ -41,6 +41,7 @@ def build_transform(cfg):
     return TRANSFORMS[transform_type](**cfg)
 
 
+# Compose: 按顺序串联多个 transform，输入和输出都是 data_dict。
 class Compose:
     def __init__(self, transforms=None):
         self.transforms = []
@@ -56,6 +57,7 @@ class Compose:
         return data_dict
 
 
+# NormalizeColor: 将 RGB 从 0~255 缩放到 0~1，通常放在颜色增强之后。
 class NormalizeColor:
     def __call__(self, data_dict):
         if "color" in data_dict:
@@ -63,6 +65,7 @@ class NormalizeColor:
         return data_dict
 
 
+# CenterShift: 将点云平移到局部中心；apply_z=True 时把最低 z 对齐到 0。
 class CenterShift:
     def __init__(self, apply_z=True):
         self.apply_z = apply_z
@@ -78,6 +81,7 @@ class CenterShift:
         return data_dict
 
 
+# RandomDropout: 随机删除一部分点，模拟点云缺失或遮挡。
 class RandomDropout:
     def __init__(self, dropout_ratio=0.2, dropout_application_ratio=0.5):
         self.dropout_ratio = dropout_ratio
@@ -98,6 +102,7 @@ class RandomDropout:
         return index_operator(data_dict, keep)
 
 
+# RandomRotate: 围绕指定轴随机旋转；室内场景通常绕 z，物体分类常按数据坐标绕 up axis。
 class RandomRotate:
     def __init__(self, angle=None, center=None, axis="z", always_apply=False, p=0.5):
         self.angle = [-1, 1] if angle is None else angle
@@ -137,6 +142,7 @@ class RandomRotate:
         return data_dict
 
 
+# RandomRotateTargetAngle: 从固定角度集合中随机选一个旋转，常用于确定角度的 TTA 或增强。
 class RandomRotateTargetAngle:
     def __init__(self, angle=(1 / 2, 1, 3 / 2), center=None, axis="z", always_apply=False, p=0.75):
         self.angle = angle
@@ -153,6 +159,7 @@ class RandomRotateTargetAngle:
         return RandomRotate(angle=[angle, angle], center=self.center, axis=self.axis, always_apply=True)(data_dict)
 
 
+# RandomScale: 随机缩放坐标；anisotropic=True 表示 x/y/z 三轴分别缩放。
 class RandomScale:
     def __init__(self, scale=None, anisotropic=False):
         self.scale = scale if scale is not None else [0.95, 1.05]
@@ -167,6 +174,7 @@ class RandomScale:
         return data_dict
 
 
+# RandomFlip: 随机翻转 x/y 轴，适合水平对称性较强的场景增强。
 class RandomFlip:
     def __init__(self, p=0.5):
         self.p = p
@@ -183,6 +191,7 @@ class RandomFlip:
         return data_dict
 
 
+# RandomJitter: 给坐标添加截断高斯噪声，模拟扫描或采样误差。
 class RandomJitter:
     def __init__(self, sigma=0.01, clip=0.05):
         self.sigma = sigma
@@ -196,10 +205,12 @@ class RandomJitter:
         return data_dict
 
 
+# RandomGaussianNoise: RandomJitter 的别名，保留常见命名习惯。
 class RandomGaussianNoise(RandomJitter):
     pass
 
 
+# RandomShift: 对整个点云做随机平移，增强对绝对位置的鲁棒性。
 class RandomShift:
     def __init__(self, shift=None, p=1.0):
         self.shift = shift if shift is not None else [-0.1, 0.1]
@@ -213,6 +224,7 @@ class RandomShift:
         return data_dict
 
 
+# RandomSample: 随机采样固定数量点；点不足时可自动有放回采样。
 class RandomSample:
     def __init__(self, num_points, replace=None):
         self.num_points = num_points
@@ -231,10 +243,12 @@ class RandomSample:
         return index_operator(data_dict, index)
 
 
+# RandomChoice: RandomSample 的别名，兼容常见配置命名。
 class RandomChoice(RandomSample):
     pass
 
 
+# RandomShuffle: 随机打乱点顺序，避免模型依赖输入顺序。
 class RandomShuffle:
     def __call__(self, data_dict):
         if "coord" not in data_dict:
@@ -243,6 +257,7 @@ class RandomShuffle:
         return index_operator(data_dict, index)
 
 
+# SphereCrop: 以随机点或中心点为球形邻域中心，保留最近的 point_max 个点。
 class SphereCrop:
     def __init__(self, point_max=80000, sample_rate=None, mode="random"):
         self.point_max = point_max
@@ -269,6 +284,7 @@ class SphereCrop:
         return index_operator(data_dict, index)
 
 
+# RandomCrop: 随机裁剪一个轴对齐 3D box，常用于大场景局部块训练。
 class RandomCrop:
     def __init__(self, crop_size=None, crop_ratio=None, p=1.0):
         self.crop_size = crop_size
@@ -296,6 +312,7 @@ class RandomCrop:
         return index_operator(data_dict, torch.where(mask)[0])
 
 
+# RandomCutout3D: 删除一个随机 3D box 区域，模拟局部遮挡或缺失。
 class RandomCutout3D:
     def __init__(self, ratio=None, p=0.5):
         self.ratio = ratio if ratio is not None else [0.2, 0.2, 0.2]
@@ -317,6 +334,7 @@ class RandomCutout3D:
         return index_operator(data_dict, keep)
 
 
+# GridSample: 体素网格下采样，每个 voxel 选择一个代表点，用于均衡点密度。
 class GridSample:
     def __init__(self, grid_size=0.05, mode="random"):
         self.grid_size = grid_size
@@ -344,10 +362,12 @@ class GridSample:
         return index_operator(data_dict, index)
 
 
+# VoxelSample: GridSample 的别名，强调体素采样语义。
 class VoxelSample(GridSample):
     pass
 
 
+# DensityDropout: 根据局部体素密度丢点，密集区域丢得更多，缓解密度不均。
 class DensityDropout:
     def __init__(self, grid_size=0.05, max_dropout_ratio=0.5, p=0.5):
         self.grid_size = grid_size
@@ -372,6 +392,7 @@ class DensityDropout:
         return index_operator(data_dict, keep)
 
 
+# RandomShear: 随机剪切坐标，属于较强形变增强，分类可试，室内分割需谨慎。
 class RandomShear:
     def __init__(self, shear=None, p=0.2):
         self.shear = shear if shear is not None else [-0.1, 0.1]
@@ -394,6 +415,7 @@ class RandomShear:
         return data_dict
 
 
+# RandomAffine: 组合旋转、缩放、可选剪切和平移的一体化几何增强。
 class RandomAffine:
     def __init__(self, scale=None, shift=None, shear=None, rotate_axis="z", rotate_angle=None, p=0.5):
         self.scale = scale if scale is not None else [0.95, 1.05]
@@ -414,6 +436,7 @@ class RandomAffine:
         return data_dict
 
 
+# RandomAxisSwap: 随机交换坐标轴，适合轴方向不固定的数据；室内重力场景慎用。
 class RandomAxisSwap:
     def __init__(self, axes=(0, 1), p=0.2):
         self.axes = axes
@@ -431,6 +454,7 @@ class RandomAxisSwap:
         return data_dict
 
 
+# PointCloudDropout: PointNet 风格 dropout，将随机点替换成首点或中心点而不是删除。
 class PointCloudDropout:
     def __init__(self, max_dropout_ratio=0.875, p=0.5, replace_with="first"):
         self.max_dropout_ratio = max_dropout_ratio
@@ -461,10 +485,12 @@ class PointCloudDropout:
         return data_dict
 
 
+# RandomPointDropout: PointCloudDropout 的别名，兼容常见增强命名。
 class RandomPointDropout(PointCloudDropout):
     pass
 
 
+# ChromaticAutoContrast: 对 RGB 做自动对比度拉伸，并按比例与原颜色混合。
 class ChromaticAutoContrast:
     def __init__(self, p=0.2, blend_factor=None):
         self.p = p
@@ -486,6 +512,7 @@ class ChromaticAutoContrast:
         return data_dict
 
 
+# ChromaticTranslation: 给 RGB 加随机偏移，模拟光照或白平衡变化。
 class ChromaticTranslation:
     def __init__(self, p=0.95, ratio=0.05):
         self.p = p
@@ -499,6 +526,7 @@ class ChromaticTranslation:
         return data_dict
 
 
+# ChromaticJitter: 给 RGB 添加随机高斯噪声，增强颜色鲁棒性。
 class ChromaticJitter:
     def __init__(self, p=0.95, std=0.005):
         self.p = p
@@ -512,6 +540,7 @@ class ChromaticJitter:
         return data_dict
 
 
+# HueSaturationTranslation: 在 HSV 空间扰动色相和饱和度，模拟颜色风格变化。
 class HueSaturationTranslation:
     def __init__(self, hue_max=0.5, saturation_max=0.2):
         self.hue_max = hue_max
@@ -565,6 +594,7 @@ class HueSaturationTranslation:
         return data_dict
 
 
+# RandomColorDrop: 随机丢弃或压低颜色信息，迫使模型更多依赖几何。
 class RandomColorDrop:
     def __init__(self, p=0.2, color_augment=0.0):
         self.p = p
@@ -576,6 +606,7 @@ class RandomColorDrop:
         return data_dict
 
 
+# ChromaticNormalize: 将 RGB 缩放到 0~1 后按 mean/std 标准化。
 class ChromaticNormalize:
     def __init__(self, mean=None, std=None, scale=255.0):
         self.mean = mean if mean is not None else [0.485, 0.456, 0.406]
@@ -593,6 +624,7 @@ class ChromaticNormalize:
         return data_dict
 
 
+# RandomBrightnessContrast: 随机调整亮度和对比度，模拟光照变化。
 class RandomBrightnessContrast:
     def __init__(self, brightness=0.2, contrast=0.2, p=0.5):
         self.brightness = brightness
@@ -609,6 +641,7 @@ class RandomBrightnessContrast:
         return data_dict
 
 
+# RandomGrayScale: 随机转灰度，降低模型对颜色通道差异的依赖。
 class RandomGrayScale:
     def __init__(self, p=0.2):
         self.p = p
@@ -623,6 +656,7 @@ class RandomGrayScale:
         return data_dict
 
 
+# NormalizeNormal: 将 normal 归一化为单位向量，避免法向量尺度漂移。
 class NormalizeNormal:
     def __call__(self, data_dict):
         if "normal" in data_dict:
@@ -630,6 +664,7 @@ class NormalizeNormal:
         return data_dict
 
 
+# RandomNormalNoise: 给 normal 添加小噪声后重新归一化，模拟法线估计误差。
 class RandomNormalNoise:
     def __init__(self, sigma=0.01, clip=0.05, p=0.5):
         self.sigma = sigma
@@ -645,6 +680,7 @@ class RandomNormalNoise:
         return data_dict
 
 
+# ElasticDistortion: 对坐标做平滑随机形变，常用于室内语义分割增强，但强度过大可能不稳定。
 class ElasticDistortion:
     """Torch elastic distortion without scipy/numpy dependency."""
 

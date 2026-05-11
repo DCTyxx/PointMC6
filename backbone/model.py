@@ -329,6 +329,8 @@ class PointMC(nn.Module):
                 diff_factor=diff_factor,
                 diff_std=diff_std,
                 task_type=task_type,
+                alpha=alpha,
+                biase_fn=biase_fn,
             )
 
 

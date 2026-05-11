@@ -17,7 +17,7 @@ from tqdm import tqdm
 
 from backbone.model import SegSemHead, PointMC
 from scannet_v2.configs import model_configs
-from scannet_v2.dataset import ScanNetV2, scannetv2_collate_fn
+from scannet_v2.dataset2 import ScanNetV2, scannetv2_collate_fn
 from utils.config import EasyConfig
 from utils.logger import setup_logger_dist, format_dict, format_list
 from utils.metrics import Timer, Metric, AverageMeter
@@ -324,10 +324,10 @@ if __name__ == '__main__':
                         choices=['s', 'l', 'c'])
 
     # for dataset
-    parser.add_argument('--dataset', type=str, required=False, default='/mnt/data/a/xxyu/scannet/')
+    parser.add_argument('--dataset', type=str, required=False, default='data/scannetv2')
     parser.add_argument('--train_loop', type=int, required=False, default=10)
     parser.add_argument('--val_loop', type=int, required=False, default=1)
-    parser.add_argument('--batch_size', type=int, required=False, default=2)
+    parser.add_argument('--batch_size', type=int, required=False, default=4)
     parser.add_argument('--num_workers', type=int, required=False, default=16)
     parser.add_argument("--strain", action='store_true')
 
@@ -345,7 +345,6 @@ if __name__ == '__main__':
 
     # for model
     parser.add_argument("--use_cp", action='store_true')
-
     parser.add_argument("--add_info", type=str, required=True, default='')
     parser.add_argument("--device", type=int, required=False, default=0)
     parser.add_argument("--alpha", type=float, required=False, default=1)
@@ -367,7 +366,7 @@ if __name__ == '__main__':
 
     # scannetv2
     cfg.num_classes = 20
-    cfg.ignore_index = -1
+    cfg.ignore_index = 20
 
     prepare_exp(cfg)
 

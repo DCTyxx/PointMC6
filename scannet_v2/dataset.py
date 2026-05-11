@@ -124,7 +124,7 @@ class ScanNetV2(Dataset):
         ):
         
 
-        self.data_paths = [os.path.join(base_dir, "train", file) for file in os.listdir(os.path.join(base_dir, "train")) if file.endswith(".pth")] if train else [os.path.join(base_dir, "val", file) for file in os.listdir(os.path.join(base_dir, "val")) if file.endswith(".pth")]  # 确定扫描的列表
+        self.data_paths = [os.path.join(base_dir, "train", file) for file in os.listdir(os.path.join(base_dir, "train")) if file.endswith(".pt")] if train else [os.path.join(base_dir, "val", file) for file in os.listdir(os.path.join(base_dir, "val")) if file.endswith(".pt")]  # 确定扫描的列表
 
         self.loop = loop # 训练集循环次数
         self.train = train 
@@ -142,15 +142,15 @@ class ScanNetV2(Dataset):
             max_n = 0
             selected_data = self.data_paths[0]
             for data in self.data_paths:
-                n = torch.load(data, weights_only=False)['coord'].shape[0]
+                n = torch.load(data)[0].shape[0]
                 if n > max_n:
                     max_n = n
                     selected_data = data
             # use selected data with max n to warmup model
             self.data_paths = [selected_data]
 
-        self.datas = [torch.load(path, weights_only=False) for path in self.data_paths]
-        self.els = ElasticDistortion() # 弹性形变数据增强
+        self.datas = [torch.load(path) for path in self.data_paths]
+        self.els = ElasticDistortion()
 
     def __len__(self):
         return len(self.data_paths) * self.loop
