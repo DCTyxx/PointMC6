@@ -228,58 +228,125 @@ def compute_advantages(
     confusion_prior: Optional[torch.Tensor] = None,
     confusion_gamma: float = 0.0,
     weight_clustering: bool = False,
+
+    # R3 reward parameters
+    reward_mode: str = "r3",
+    hard_lambda: float = 0.5,
+    hard_gamma: float = 1.0,
+    wrong_lambda: float = 1.0,
+    margin_lambda: float = 0.5,
+    grpo_margin_threshold: float = 0.2,
 ):
     """
-    prob: [BL, C] - 概率分布
-    targets: [BL] - 真实标签
-    rewards_matrix: [C, C] - 预设奖励矩阵 [cite: 554, 566]
-    valid_mask: [BL] - 布尔遮罩，True 表示有效点
+    Compute class-wise GRPO advantages.
+
+    prob: [BL, C], usually old_probs
+    targets: [BL]
+    rewards_matrix: [C, C]
+    valid_mask: [BL]
     """
-    # 1. 计算所有点的基础奖励 [cite: 646]
-    # Accuracy Reward (r1) + Uniformity Reward (r2)
+
     targets = targets.reshape(-1)
     valid_mask = valid_mask.reshape(-1)
 
-    # 只对有效标签索引 rewards_matrix，避免 ignore_index 或类别数配置错误导致越界
+    if prob.dim() != 2:
+        prob = prob.reshape(-1, prob.shape[-1])
+
     reward_classes = rewards_matrix.shape[0]
     valid_label_mask = valid_mask & (targets >= 0) & (targets < reward_classes)
 
-    r1 = torch.zeros_like(prob)
+    prob_detach = prob.detach()
+    total_reward = torch.zeros_like(prob_detach)
+
     if valid_label_mask.any():
-        r1[valid_label_mask] = rewards_matrix[targets[valid_label_mask].long()]  # [N_valid, C]
+        rows = torch.where(valid_label_mask)[0]
+        t = targets[valid_label_mask].long()
+        prob_v = prob_detach[valid_label_mask]  # [N_valid, C]
+        arange = torch.arange(t.numel(), device=prob.device)
 
-    r2 = -prob # [BL, C] [cite: 614]
+        # True-class probability: p_y
+        py = prob_v[arange, t].clamp(min=0.0, max=1.0)
 
-    r3 = 0.0
-    if (confusion_prior is not None) and (confusion_gamma > 0):
-        conf = torch.zeros_like(prob)
-        if valid_label_mask.any():
-            conf[valid_label_mask] = confusion_prior[targets[valid_label_mask].long()]
-        r3 = -float(confusion_gamma) * conf
+        # Max negative probability: max_{c != y} p_c
+        neg_prob = prob_v.clone()
+        neg_prob[arange, t] = -1.0
+        max_neg = neg_prob.max(dim=1).values
 
-    total_reward = r1 + r2 + r3 # [BL, C] [cite: 646]
-    
-    # 2. 初始化优势矩阵为 0
-    advantages = torch.zeros_like(total_reward) # [BL, C]
-    
-    # 3. 仅对有效点进行组内归一化计算 [cite: 522]
+        # Margin: p_y - max_negative
+        margin = py - max_neg
+
+        if reward_mode == "r3":
+            # ---------------------------------------------------------
+            # R3-1: hard-aware positive reward
+            # harder point means lower p_y, so true class gets larger reward
+            # ---------------------------------------------------------
+            hardness = (1.0 - py).clamp(min=0.0, max=1.0).pow(hard_gamma)
+
+            total_reward[rows, t] = reward_classes * (
+                1.0 + hard_lambda * hardness
+            )
+
+            # ---------------------------------------------------------
+            # R3-2: wrong-only probability suppression
+            # only punish wrong classes, do not punish the true class
+            # ---------------------------------------------------------
+            total_reward[valid_label_mask] += -wrong_lambda * prob_v
+            total_reward[rows, t] += wrong_lambda * py  # cancel true-class penalty
+
+            # ---------------------------------------------------------
+            # R3-3: margin-aware target reward
+            # if margin is smaller than threshold, boost true class
+            # normalized by threshold to make the scale controllable
+            # ---------------------------------------------------------
+            margin_gap = torch.clamp(
+                grpo_margin_threshold - margin,
+                min=0.0,
+            )
+
+            margin_gap = margin_gap / (grpo_margin_threshold + 1e-6)
+
+            total_reward[rows, t] += (
+                reward_classes * margin_lambda * margin_gap
+            )
+
+        else:
+            # Original reward:
+            # fixed accuracy reward + all-class uniformity reward
+            total_reward[valid_label_mask] = rewards_matrix[t]
+            total_reward = total_reward - prob_detach
+
+    # Optional confusion prior, kept for compatibility.
+    # For the first R3 experiment, I suggest setting confusion_gamma = 0.0.
+    if (confusion_prior is not None) and (confusion_gamma > 0) and valid_label_mask.any():
+        conf = torch.zeros_like(prob_detach)
+        conf[valid_label_mask] = confusion_prior[targets[valid_label_mask].long()].to(
+            device=prob.device,
+            dtype=prob.dtype,
+        )
+        total_reward = total_reward - float(confusion_gamma) * conf
+
+    # Initialize advantage as zeros for ignored points
+    advantages = torch.zeros_like(total_reward)
+
     if valid_label_mask.any():
-        valid_rewards = total_reward[valid_label_mask] # [N_valid, C]
-        
-        # 在类别维度(dim=1)计算每个有效点的组内统计量
-        mean_r = valid_rewards.mean(dim=1, keepdim=True) # [N_valid, 1]
-        std_r = valid_rewards.std(dim=1, keepdim=True)   # [N_valid, 1]
-        
-        # 计算相对优势 [cite: 327, 522]
-        advantages[valid_label_mask] = (valid_rewards - mean_r) / (std_r + 1e-6)
+        valid_rewards = total_reward[valid_label_mask]
 
-        # Apply dynamic class weights after normalization so the per-class scale
-        # is not canceled by the within-point z-score.
+        mean_r = valid_rewards.mean(dim=1, keepdim=True)
+        std_r = valid_rewards.std(dim=1, keepdim=True)
+
+        advantages[valid_label_mask] = (
+            valid_rewards - mean_r
+        ) / (std_r + 1e-6)
+
+        # Class-level historical weights should be applied after normalization.
         if class_weights is not None:
-            w = class_weights[targets[valid_label_mask].long()].to(device=prob.device, dtype=prob.dtype)
+            w = class_weights[targets[valid_label_mask].long()].to(
+                device=prob.device,
+                dtype=prob.dtype,
+            )
             advantages[valid_label_mask] = advantages[valid_label_mask] * w.unsqueeze(1)
-        
-    return advantages # 被忽略点的优势值为 0，不会产生梯度
+
+    return advantages
 
 
 
@@ -303,6 +370,15 @@ class GRPOModel(nn.Module):
         self.grpo_weight = getattr(args, 'grpo_weight', 0.05)
         self.lovasz_weight = getattr(args, 'lovasz_weight', 0.5)
         self.ignore_index = getattr(args, 'ignore_index', -100)
+
+
+        self.reward_mode = str(getattr(args, "reward_mode", "r3"))
+
+        self.grpo_hard_lambda = float(getattr(args, "grpo_hard_lambda", 0.5))
+        self.grpo_hard_gamma = float(getattr(args, "grpo_hard_gamma", 1.0))
+        self.grpo_wrong_lambda = float(getattr(args, "grpo_wrong_lambda", 1.0))
+        self.grpo_margin_lambda = float(getattr(args, "grpo_margin_lambda", 0.5))
+        self.grpo_margin_threshold = float(getattr(args, "grpo_margin_threshold", 0.2))
 
         # Dynamic reward re-weighting (opt-in)
         self.use_dynamic_reward_weight = bool(getattr(args, 'use_dynamic_reward_weight', False))
@@ -384,6 +460,12 @@ class GRPOModel(nn.Module):
                 confusion_prior=confusion_prior,
                 confusion_gamma=self.confusion_gamma,
                 weight_clustering=self.weight_clustering,
+                reward_mode=self.reward_mode,
+                hard_lambda=self.grpo_hard_lambda,
+                hard_gamma=self.grpo_hard_gamma,
+                wrong_lambda=self.grpo_wrong_lambda,
+                margin_lambda=self.grpo_margin_lambda,
+                grpo_margin_threshold=self.grpo_margin_threshold,
             )
             old_logps = F.log_softmax(old_logits, dim=-1)
 

@@ -336,7 +336,7 @@ if __name__ == '__main__':
     # for prepare
     parser.add_argument('--exp', type=str, required=False, default='scannetv2')
     parser.add_argument('--mode', type=str, required=False, default='finetune', choices=['train', 'finetune', 'resume', 'load_test'])
-    parser.add_argument('--ckpt', type=str, required=False, default='exp/scannetv2-000-l-pointmc-GRPO-ckpt/best_7526.ckpt')
+    parser.add_argument('--ckpt', type=str, required=False, default='exp/scannetv2-000-l-pointmc-GRPO-ckpt/best_7535.ckpt')
     # TODO 这个seed应该与保存模型的seed相同
     parser.add_argument('--seed', type=int, required=False, default=np.random.randint(1, 10000))
     parser.add_argument('--model_size', type=str, required=False, default='l',
@@ -366,7 +366,7 @@ if __name__ == '__main__':
     parser.add_argument("--device", type=int, required=False, default=4)
     parser.add_argument("--alpha", type=float, required=False, default=1)
     parser.add_argument("--epsilon", type=float, default=0.2)
-    parser.add_argument("--grpo_weight", type=float, default=1)
+    parser.add_argument("--grpo_weight", type=float, default=0.05)
     parser.add_argument("--expert_tau", type=float, default=1.0)
     parser.add_argument("--expert_iou_weight", type=float, default=0.5)
     parser.add_argument("--grad_clip", type=float, default=1.0)
@@ -381,8 +381,16 @@ if __name__ == '__main__':
     parser.add_argument("--reward_weight_alpha", type=float, default=1.0)
     parser.add_argument("--reward_weight_min", type=float, default=0.5)
     parser.add_argument("--reward_weight_max", type=float, default=2.0)
-    parser.add_argument("--confusion_gamma", type=float, default=1.0)
+    parser.add_argument("--confusion_gamma", type=float, default=0.0)
     parser.add_argument("--weight_clustering", action="store_true")
+
+    parser.add_argument("--reward_mode", type=str, default="r3", choices=["base", "r3"])
+
+    parser.add_argument("--grpo_hard_lambda", type=float, default=0.5)
+    parser.add_argument("--grpo_hard_gamma", type=float, default=1.0)
+    parser.add_argument("--grpo_wrong_lambda", type=float, default=1.0)
+    parser.add_argument("--grpo_margin_lambda", type=float, default=0.5)
+    parser.add_argument("--grpo_margin_threshold", type=float, default=0.2)
 
 
     args, opts = parser.parse_known_args()

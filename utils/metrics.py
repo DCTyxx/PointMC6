@@ -51,10 +51,11 @@ class AverageMeter(object):
 
 
 class Metric():
-    def __init__(self, num_classes=13, device='cuda'):
+    def __init__(self, num_classes=13, device='cuda', ignore_index=None):
         self.n = num_classes
         self.label = torch.arange(num_classes, dtype=torch.int64, device=device).unsqueeze(1)
         self.device = device
+        self.ignore_index = ignore_index
         self.reset()
 
     def reset(self):
@@ -72,16 +73,34 @@ class Metric():
 
         self.ap = {}
 
+    @torch.no_grad()
     def update(self, pred, label):
+        if pred.dim() > 1:
+            pred = pred.max(dim=1)[1]
 
-        if len(label.shape) > 1:
-            label = label.max(dim=1)[1]
+        if label.dim() > 1:
+            if label.shape[-1] == self.n:
+                label = label.max(dim=-1)[1]
+            else:
+                label = label.reshape(-1)
 
-        pred = pred.max(dim=1)[1].unsqueeze(0) == self.label
+        pred = pred.reshape(-1).to(self.device).long()
+        label = label.reshape(-1).to(self.device).long()
+        if pred.numel() != label.numel():
+            raise ValueError(f'pred and label must have the same number of elements, got {pred.numel()} and {label.numel()}')
 
-        label = label.unsqueeze(0) == self.label
+        valid = (label >= 0) & (label < self.n)
+        valid &= (pred >= 0) & (pred < self.n)
+        if self.ignore_index is not None:
+            valid &= (label != self.ignore_index)
+        if valid.sum() == 0:
+            self.tmp_c = torch.zeros((self.n,), dtype=torch.int64, device=self.device)
+            return
+
+        pred = pred[valid].unsqueeze(0) == self.label
+        label = label[valid].unsqueeze(0) == self.label
         self.tmp_c = label.sum(dim=1)
-        self.count += self.tmp_c 
+        self.count += self.tmp_c
         self.intersection += (pred & label).sum(dim=1)
         self.union += (pred | label).sum(dim=1)
 
@@ -101,25 +120,35 @@ class Metric():
     
     
     def calc_macc(self):
-        macc = self.intersection / self.count * 100
-        macc = macc.mean()
-        return macc
+        valid = self.count > 0
+        if valid.sum() == 0:
+            return torch.tensor(0., device=self.device)
+        acc = self.intersection.float()[valid] / self.count.float()[valid] * 100
+        return acc.mean()
     
     def calc_miou(self):
-        iou = self.intersection / self.union * 100
-        iou = iou.mean()
-        return iou
+        valid = self.union > 0
+        if valid.sum() == 0:
+            return torch.tensor(0., device=self.device)
+        iou = self.intersection.float()[valid] / self.union.float()[valid] * 100
+        return iou.mean()
 
     def calc(self, digits=4):
-        acc = self.intersection.sum() / self.count.sum() * 100
+        total = self.count.sum()
+        if total == 0:
+            acc = torch.tensor(0., device=self.device)
+        else:
+            acc = self.intersection.sum().float() / total.float() * 100
         self.acc = round(acc.item(), digits)
         macc = self.calc_macc()
         self.macc = round(macc.item(), digits)
         
-        iou = self.intersection / self.union * 100
+        iou = torch.zeros((self.n,), dtype=torch.float32, device=self.device)
+        valid = self.union > 0
+        iou[valid] = self.intersection.float()[valid] / self.union.float()[valid] * 100
         self.iou = [round(i.item(), digits) for i in iou]
 
-        miou = iou.mean()
+        miou = iou[valid].mean() if valid.sum() > 0 else torch.tensor(0., device=self.device)
         self.miou = round(miou.item(), digits)
 
         return acc, macc, miou, iou
