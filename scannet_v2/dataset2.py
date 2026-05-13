@@ -304,20 +304,6 @@ class ScanNetV2(Dataset):
         else:
             lbl = lbl.long()
 
-        # 数据增强，旋转
-        # angle = random.random() * 2 * math.pi
-        # cos, sin = math.cos(angle), math.sin(angle)
-        # rotmat = np.array([[cos, sin, 0], [-sin, cos, 0], [0, 0, 1]])
-        # norm = norm @ rotmat
-        # rotmat *= random.uniform(0.8, 1.2)
-        # xyz = xyz @ rotmat
-        # xyz = self.els(xyz) # 弹性形变数据增强
-        # xyz -= xyz.min(axis=0)[0]
-        
-        # xyz = torch.from_numpy(xyz).float()
-        # col = torch.from_numpy(col).float()
-        # norm = torch.from_numpy(norm).float()
-        # lbl = torch.from_numpy(lbl).long()
 
         indices = grid_subsampling_test(xyz, 0.02, 2.5 / 1.5, pick=pick)
         xyz = xyz[indices]

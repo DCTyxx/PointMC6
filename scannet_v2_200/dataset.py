@@ -6,12 +6,16 @@ import os
 import numpy as np
 import scipy
 import torch
-
+import glob
+import json
+from typing import Sequence
 from pathlib import Path
 from torch.utils.data import Dataset
 
 from backbone.camera import CameraOptions, CameraHelper, make_cam_points, merge_cam_points
+from scannet_v2_200.dataset_check.scannet200_constants import CLASS_LABELS_200, SCANNET_COLOR_MAP_200
 from utils.cutils import grid_subsampling, grid_subsampling_test
+from backbone.data_augmentation import Compose
 
 
 class ElasticDistortion(object): # 对点云数据进行弹性形变数据增强
@@ -60,8 +64,11 @@ class ElasticDistortion(object): # 对点云数据进行弹性形变数据增强
     
 
 
-class ScanNetV2(Dataset):
-    
+class ScanNetV2_200(Dataset):
+    classes = CLASS_LABELS_200
+    num_classes = len(classes)
+    label2color = SCANNET_COLOR_MAP_200
+
     def __init__(self,
                  base_dir="/mnt/data/1/xxyu/pointcloud/scannet",
                  loop=6, # 训练集循环次数
@@ -72,14 +79,16 @@ class ScanNetV2(Dataset):
                  grid_size=[0.04, 0.08, 0.16, 0.32], # 每层体素大小
                  alpha=0.,
                  batch_size=8,
-                 cam_opts: CameraOptions = CameraOptions.default(cam_gen_method='center')
+                 cam_opts: CameraOptions = CameraOptions.default(cam_gen_method='center'),
+                 serialize=False,
+                 order_list=None,
+                 hwd=False,
         ):
-        
-
-        self.data_paths = [os.path.join(base_dir, "train", file) for file in os.listdir(os.path.join(base_dir, "train")) if file.endswith(".pth")] if train else [os.path.join(base_dir, "val", file) for file in os.listdir(os.path.join(base_dir, "val")) if file.endswith(".pth")]  # 确定扫描的列表
-
-        self.loop = loop # 训练集循环次数
-        self.train = train 
+        self.data_root = Path(base_dir)
+        self.split = "train" if train else "val"
+        self.data_paths = self.get_data_list()
+        self.loop = loop
+        self.train = train
         self.warmup = warmup
         self.voxel_max = voxel_max
         self.k = k
@@ -87,6 +96,9 @@ class ScanNetV2(Dataset):
         self.alpha = alpha
         self.batch_size = batch_size
         self.cam_opts = cam_opts
+        self.serialize = serialize
+        self.order_list = order_list
+        self.hwd = hwd
 
         assert len(self.data_paths) > 0
 
@@ -94,53 +106,110 @@ class ScanNetV2(Dataset):
             max_n = 0
             selected_data = self.data_paths[0]
             for data in self.data_paths:
-                n = torch.load(data, weights_only=False)['coord'].shape[0]
+                n = torch.load(data)[0].shape[0]
                 if n > max_n:
                     max_n = n
                     selected_data = data
             # use selected data with max n to warmup model
             self.data_paths = [selected_data]
 
-        self.datas = [torch.load(path, weights_only=False) for path in self.data_paths]
-        self.els = ElasticDistortion() # 弹性形变数据增强
+        self.datas = [torch.load(path) for path in self.data_paths]
+        self.train_geom_transform = Compose([
+            dict(type='RandomRotate', angle=[-1, 1], axis='z', always_apply=True),
+            dict(type='RandomScale', scale=[0.95, 1.05]),
+            dict(type='RandomJitter', sigma=0.005, clip=0.02),
+            dict(type='ElasticDistortion', distortion_params=[[0.2, 0.2], [0.8, 0.8]], p=0.5),
+        ]) if self.train else None
+        self.train_color_transform = Compose([
+            dict(type='ChromaticAutoContrast', p=0.2),
+            dict(type='RandomColorDrop', p=0.2, color_augment=0.0),
+            dict(type='NormalizeColor'),
+        ]) if self.train else None
+        self.els = ElasticDistortion() # 仅保留给当前 test-time 路径使用
+
 
     def __len__(self):
         return len(self.data_paths) * self.loop
 
+
+    def get_data_list(self):
+        if isinstance(self.split, str):
+            split_list = [self.split]
+        elif isinstance(self.split, Sequence):
+            split_list = list(self.split)
+        else:
+            raise TypeError("split must be str or sequence")
+
+        data_list = []
+        for split_name in split_list:
+            split_path = os.path.join(self.data_root, split_name)
+            if os.path.isfile(split_path):
+                with open(split_path, "r", encoding="utf-8") as f:
+                    scenes = json.load(f)
+                data_list.extend([os.path.join(self.data_root, s) for s in scenes])
+            else:
+                data_list.extend(glob.glob(os.path.join(split_path, "*")))
+        return sorted(data_list)
+
+
     @classmethod
     def get_classes(cls):
         return cls.classes
+
+    @staticmethod
+    def _unpack_scene(data):
+        if isinstance(data, dict):
+            xyz = data['coord']
+            col = data['color']
+            norm = data['normal']
+            instance = data.get('instance', None)
+            if 'segment200' in data:
+                lbl = data['segment200']
+            elif 'semantic_gt200' in data:
+                lbl = data['semantic_gt200']
+            else:
+                raise KeyError('Expected segment200 or semantic_gt200 in ScanNet200 dict data.')
+            return xyz, col, norm, instance, lbl
+
+        if isinstance(data, (tuple, list)):
+            if len(data) == 5:
+                xyz, col, norm, instance, lbl = data
+                return xyz, col, norm, instance, lbl
+            if len(data) == 4:
+                xyz, col, norm, lbl = data
+                return xyz, col, norm, None, lbl
+
+        raise TypeError(f'Unsupported ScanNet200 sample format: {type(data)}')
 
     def __getitem__(self, idx):
         if not self.train:
             return self.get_test_item(idx)
 
         idx //= self.loop
-        # xyz, col, norm, lbl = self.datas[idx]
+        xyz, col, norm, _, lbl = self._unpack_scene(self.datas[idx])
 
-        xyz = self.datas[idx]['coord']
-        col = self.datas[idx]['color']
-        norm = self.datas[idx]['normal']
-        lbl_20 = self.datas[idx]['semantic_gt20']
-        lbl = self.datas[idx]['semantic_gt200']
+        if torch.is_tensor(xyz):
+            xyz = xyz.detach().cpu().numpy()
+        if torch.is_tensor(col):
+            col = col.detach().cpu().numpy()
+        if torch.is_tensor(norm):
+            norm = norm.detach().cpu().numpy()
+        if torch.is_tensor(lbl):
+            lbl = lbl.detach().cpu().numpy()
 
-        # 数据增强，旋转
-        angle = random.random() * 2 * math.pi
-        cos, sin = math.cos(angle), math.sin(angle)
-        rotmat = np.array([[cos, sin, 0], [-sin, cos, 0], [0, 0, 1]])
-        norm = norm @ rotmat
-        rotmat *= random.uniform(0.8, 1.2)
-        xyz = xyz @ rotmat
-        xyz = self.els(xyz) # 弹性形变数据增强
-        xyz -= xyz.min(axis=0)[0]
-        
+        if self.train_geom_transform is not None:
+            data_dict = {"coord": xyz, "normal": norm}
+            data_dict = self.train_geom_transform(data_dict)
+            xyz = data_dict["coord"]
+            norm = data_dict["normal"]
+
         xyz = torch.from_numpy(xyz).float()
         col = torch.from_numpy(col).float()
         norm = torch.from_numpy(norm).float()
         lbl = torch.from_numpy(lbl).long()
-
+        xyz = xyz - xyz.min(dim=0).values
+        
         # here grid size is assumed 0.02, so estimated downsampling ratio is ~1.5 (2.5 / 1.5 = 1.66) 
-
         # 能否设定下限，使得点数不至于太少？，下采样的目的是稀疏化
         indices = grid_subsampling(xyz, 0.02, 2.5 / 1.5)
         xyz = xyz[indices]
@@ -157,19 +226,14 @@ class ScanNetV2(Dataset):
         lbl = lbl[indices]
         norm = norm[indices]
 
-        # 数据增强，颜色抖动
-        if random.random() < 0.2:
-            col.fill_(0.)
+        if self.train_color_transform is not None:
+            data_dict = {"color": col.numpy()}
+            data_dict = self.train_color_transform(data_dict)
+            col = torch.from_numpy(data_dict["color"]).float()
         else:
-            if random.random() < 0.2:
-                colmin = col.min(dim=0, keepdim=True)[0]
-                colmax = col.max(dim=0, keepdim=True)[0]
-                scale = 255 / (colmax - colmin)
-                alpha = random.random()
-                col = (1 - alpha + alpha * scale) * col - alpha * colmin * scale
-            col.mul_(1 / 250.)
-        if self.train and random.random() < 0.2:
-            norm.fill_(0.)
+            col = col / 255.0
+        if torch.rand(()) < 0.2:
+            norm = torch.zeros_like(norm)
 
         height = xyz[:, 2:]
         feature = torch.cat([col, height, norm], dim=1) # 点的特征：颜色+高度+法向量
@@ -200,28 +264,29 @@ class ScanNetV2(Dataset):
         aug %= augs
 
         idx //= self.loop
-        xyz = self.datas[idx]['coord']
-        col = self.datas[idx]['color']
-        norm = self.datas[idx]['normal']
-        lbl_20 = self.datas[idx]['semantic_gt20']
-        lbl = self.datas[idx]['semantic_gt200']
+        xyz, col, norm, instance, lbl = self._unpack_scene(self.datas[idx])
 
-
-        # 数据增强，旋转
-        angle = random.random() * 2 * math.pi
-        cos, sin = math.cos(angle), math.sin(angle)
-        rotmat = np.array([[cos, sin, 0], [-sin, cos, 0], [0, 0, 1]])
-        norm = norm @ rotmat
-        rotmat *= random.uniform(0.8, 1.2)
-        xyz = xyz @ rotmat
-        xyz = self.els(xyz) # 弹性形变数据增强
-        xyz -= xyz.min(axis=0)[0]
-        
-
-        xyz = torch.from_numpy(xyz).float()
-        col = torch.from_numpy(col).float()
-        norm = torch.from_numpy(norm).float()
-        lbl = torch.from_numpy(lbl).long()
+        if isinstance(xyz, np.ndarray):
+            xyz = torch.from_numpy(xyz).float()
+        else:
+            xyz = xyz.float()
+        if isinstance(col, np.ndarray):
+            col = torch.from_numpy(col).float()
+        else:
+            col = col.float()
+        if isinstance(norm, np.ndarray):
+            norm = torch.from_numpy(norm).float()
+        else:
+            norm = norm.float()
+        if instance is not None:
+            if isinstance(instance, np.ndarray):
+                instance = torch.from_numpy(instance).long()
+            else:
+                instance = instance.long()
+        if isinstance(lbl, np.ndarray):
+            lbl = torch.from_numpy(lbl).long()
+        else:
+            lbl = lbl.long()
 
         indices = grid_subsampling_test(xyz, 0.02, 2.5 / 1.5, pick=pick)
         xyz = xyz[indices]
@@ -255,7 +320,7 @@ class ScanNetV2(Dataset):
 
 
 
-def scannetv2_collate_fn(batch):
+def scannetv2_200_collate_fn(batch):
     cam_points_list = list(batch)
     new_cam_points = merge_cam_points(cam_points_list)
     return new_cam_points
