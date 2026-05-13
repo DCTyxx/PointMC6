@@ -14,7 +14,7 @@ class ScanObjectNNConfig(EasyConfig):
         self.num_classes = 15
         self.k = [32, 32, 32]
         self.n_samples = [1024, 256, 64]
-        self.num_points = 2048
+        self.num_points = 1024
         self.n_cameras = 8
         self.cam_opts = CameraOptions.default(n_cameras=self.n_cameras, cam_gen_method='cycle')
 

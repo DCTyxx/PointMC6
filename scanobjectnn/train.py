@@ -298,7 +298,7 @@ if __name__ == '__main__':
     parser.add_argument('--ckpt', type=str, required=False, default='')
     parser.add_argument('--seed', type=int, required=False, default=np.random.randint(1, 10000))
     parser.add_argument('--model_size', type=str, required=False, default='l',
-                        choices=['s', 'l', 'c'])
+                        choices=['l', 'l_RFF'])
 
     # for dataset
     parser.add_argument('--dataset', type=str, required=False, default='/mnt/data/1/xxyu/pointcloud/ScanObjectNN/h5_files')
