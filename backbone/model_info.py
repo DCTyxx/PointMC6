@@ -8,7 +8,7 @@ from torch.utils.checkpoint import checkpoint
 
 from backbone.camera import CameraPoints
 from backbone.mamba_ssm.models import MambaConfig
-from backbone.modules import InvResMLP, LocalAggregation, GPM
+from backbone.modules import InvResMLP, LocalAggregation, GlobalPerceptionModule, GPM_Dist
 from backbone.hyperc_modules import HyperbolicCurvatureBlockV4 as HyperbolicCurvature
 from backbone.importance_module import ImportanceScore, GS_reverse, reverse_info
 
@@ -273,7 +273,7 @@ class PointMC(nn.Module):
         )
 
         mamba_config.n_layer = mamba_blocks[layer_index]
-        self.global_module = GPM(
+        self.global_module = GlobalPerceptionModule(
             layer_index=layer_index,
             channels=self.out_channels,
             mamba_config=mamba_config,

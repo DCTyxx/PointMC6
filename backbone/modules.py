@@ -1,16 +1,17 @@
 import logging
 import math
-
+import copy
 import torch
 import torch.nn as nn
+
+
 from timm.models.layers import DropPath
 from torch.utils.checkpoint import checkpoint
 
-from backbone.camera import CameraOptions
+from backbone.camera import CameraOptions, get_camera_feature_dim
 from backbone.mamba_ssm.custom.order import Order
 from backbone.mamba_ssm.models import MambaConfig, MixerModel
 from utils.cutils import knn_edge_maxpooling
-from pointnet2_ops import pointnet2_utils
 
 
 import torch.nn.functional as F
@@ -379,7 +380,7 @@ class GlobalPerceptionModule(nn.Module):
         self.layer_index = layer_index
         self.mamba_config = mamba_config
         init_std = math.sqrt(1 / channels / 3)
-        cpe = torch.empty([cam_opts.n_cameras * 2, 16], dtype=torch.float32)
+        cpe = torch.empty([get_camera_feature_dim(cam_opts), 16], dtype=torch.float32)
         nn.init.trunc_normal_(cpe, mean=0, std=init_std)
         self.cpe = nn.Parameter(cpe)
 
@@ -444,7 +445,7 @@ class GPM_Dist(nn.Module):
         self.mamba_config = mamba_config
         init_std = math.sqrt(1 / channels / 3)
         
-        cpe = torch.empty([cam_opts.n_cameras * 2, 16], dtype=torch.float32)
+        cpe = torch.empty([get_camera_feature_dim(cam_opts), 16], dtype=torch.float32)
         nn.init.trunc_normal_(cpe, mean=0, std=init_std)
         self.cpe = nn.Parameter(cpe)
 
@@ -504,7 +505,7 @@ class GPM_Dist(nn.Module):
     
 
 
-class GPM(nn.Module):
+class GPM_Dist_cSSM(nn.Module):
 
     def __init__(self,
                  layer_index: int,
@@ -519,9 +520,10 @@ class GPM(nn.Module):
         super().__init__()
         self.layer_index = layer_index
         self.mamba_config = mamba_config
+
         init_std = math.sqrt(1 / channels / 3)
-        
-        cpe = torch.empty([cam_opts.n_cameras * 2, 16], dtype=torch.float32)
+
+        cpe = torch.empty([get_camera_feature_dim(cam_opts), 16], dtype=torch.float32)
         nn.init.trunc_normal_(cpe, mean=0, std=init_std)
         self.cpe = nn.Parameter(cpe)
 
@@ -532,32 +534,130 @@ class GPM(nn.Module):
         scan_method = mamba_config.scan_method
         self.scan_method = scan_method
         assert scan_method in ['', 'random', 'random2', 'flip']
+
         if scan_method == 'random' or scan_method == '':
             scan_twice = False
         else:
             scan_twice = True
+
         if mamba_config.n_layer <= 0:
             mamba_config.n_layer = 1
-        self.mixer = create_mixer(mamba_config, channels, hybrid_args, scan_twice)
+
+        # ---------- token-forward SSM branch ----------
+        # 保留名字 self.mixer，方便加载旧 checkpoint 中的 mixer 参数
+        token_config = copy.deepcopy(mamba_config)
+        self.mixer = create_mixer(
+            token_config,
+            channels,
+            hybrid_args,
+            scan_twice,
+        )
+
+        # ---------- channel-reverse SSM branch ----------
+        channel_config = copy.deepcopy(mamba_config)
+        self.mixer_channel = create_mixer(
+            channel_config,
+            channels,
+            hybrid_args,
+            scan_twice,
+        )
+
+        # channel branch 初始不要太强，避免一开始破坏原模型行为
+        self.channel_gate = nn.Parameter(torch.tensor(-2.0))
+
         self.bn = nn.BatchNorm1d(channels, momentum=bn_momentum)
 
-    def forward(self, pad_f, pad_cvf):
+    def forward(self, f, cvf, offset):
         """
-        :param f: [N, channels] 特征
-        :param cvf: [N, n_cameras] 相机看到的内容
-        :return: [N, channels] 特征
+        f:      [N_total, channels]
+        cvf:    [N_total, n_cameras]
+        offset: [B + 1]
+        return: [N_total, channels]
         """
-        assert len(pad_f.shape) == 3
-        assert len(pad_cvf.shape) == 3
+        assert len(f.shape) == 2
+        assert len(cvf.shape) == 2
 
-        # 现在pad_f和pad_cvf的形状都是[batch_size, max_len, channels]和[batch_size, max_len, n_cameras]
+        # ---------- 1. normalize offset ----------
+        if not torch.is_tensor(offset):
+            offset = torch.as_tensor(offset, device=f.device, dtype=torch.long)
+        else:
+            offset = offset.to(device=f.device, dtype=torch.long)
 
-        # 接下来进行cpe的计算
-        cpe = pad_cvf @ self.cpe / pad_cvf.shape[-1]
-        cpe = self.mlp(cpe)
-        B, N, C = pad_f.shape
-        f = pad_f + self.mixer(input_ids=pad_f, order=None, pos_embed=cpe)
-        f = self.bn(f.view(B * N, -1))
-        f = f.view(B, N, -1)
-        return f
-    
+        lengths = offset[1:] - offset[:-1]          # [B]
+        B = lengths.numel()
+        max_len = int(lengths.max().item())
+
+        C = f.shape[1]
+        C_cam = cvf.shape[1]
+
+        # ---------- 2. pack to padded batch ----------
+        # Build a [B, max_len] index table over the flattened tokens. Padding
+        # positions point to one appended zero row, avoiding Python-side loops.
+        arange = torch.arange(max_len, device=f.device)
+        valid_mask = arange.unsqueeze(0) < lengths.unsqueeze(1)
+        flat_idx = offset[:-1].unsqueeze(1) + arange.unsqueeze(0)
+
+        pad_f_idx = torch.where(valid_mask, flat_idx, flat_idx.new_full((), f.shape[0]))
+        pad_cvf_idx = torch.where(valid_mask, flat_idx, flat_idx.new_full((), cvf.shape[0]))
+
+        pad_f = torch.cat([f, f.new_zeros((1, C))], dim=0)[pad_f_idx]
+        pad_cvf = torch.cat([cvf, cvf.new_zeros((1, C_cam))], dim=0)[pad_cvf_idx]
+
+        # ---------- 3. camera positional encoding ----------
+        cpe_weight = self.cpe.to(
+            device=pad_cvf.device,
+            dtype=pad_cvf.dtype,
+        )
+
+        cpe = pad_cvf @ cpe_weight
+        cpe = cpe / pad_cvf.shape[-1]
+        cpe = self.mlp(cpe)                         # [B, max_len, C]
+
+        # padding positions should not carry information
+        valid_mask_3d = valid_mask.unsqueeze(-1)
+        pad_f = pad_f.masked_fill(~valid_mask_3d, 0.0)
+        cpe = cpe.masked_fill(~valid_mask_3d, 0.0)
+
+        # ---------- 4. token-forward SSM ----------
+        mixed_token = self.mixer(
+            input_ids=pad_f,
+            order=None,
+            pos_embed=cpe,
+        )
+        mixed_token = mixed_token.masked_fill(~valid_mask_3d, 0.0)
+
+        # ---------- 5. channel-reverse SSM ----------
+        # [B, L, C] -> reverse channel dimension
+        pad_f_channel = torch.flip(pad_f, dims=[-1])
+
+        # pos_embed 也翻转，使其和 channel-reversed feature 对齐
+        cpe_channel = torch.flip(cpe, dims=[-1])
+
+        mixed_channel = self.mixer_channel(
+            input_ids=pad_f_channel,
+            order=None,
+            pos_embed=cpe_channel,
+        )
+
+        # reverse back to original channel order
+        mixed_channel = torch.flip(mixed_channel, dims=[-1])
+        mixed_channel = mixed_channel.masked_fill(~valid_mask_3d, 0.0)
+
+        # ---------- 6. residual fusion ----------
+        channel_weight = torch.sigmoid(self.channel_gate)
+
+        out = pad_f + mixed_token + channel_weight * mixed_channel
+        out = out.masked_fill(~valid_mask_3d, 0.0)
+
+        # ---------- 7. BatchNorm only on valid tokens ----------
+        out_bn = out.new_zeros(out.shape)
+
+        valid_out = out[valid_mask]       # [N_total, C]
+        valid_out = self.bn(valid_out)    # BN only sees real points
+
+        out_bn[valid_mask] = valid_out
+
+        # ---------- 8. unpack ----------
+        out = out_bn[valid_mask]          # [N_total, C]
+
+        return out

@@ -2,6 +2,7 @@ import math
 from dataclasses import dataclass, field
 
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
 import numpy as np
 
@@ -187,10 +188,13 @@ class OrbitCamera:
         return torch.tensor([focal, focal, self.W // 2, self.H // 2], dtype=torch.float32, device=self.device)
 
 
+
 @dataclass
 class CameraOptions(dict):
-    # virtual camera numbers
+    # virtual camera numbers used by projection-based camera features
     n_cameras: int = 4
+    # camera feature mode. None/int keeps visibility features; [total_dim, num_scales] enables RFF features.
+    cam_feature: object = None
     # camera field of view in degree along y-axis.
     cam_fovy: float = 60.0
     # camera field size, [width, height]
@@ -199,13 +203,23 @@ class CameraOptions(dict):
     use_shelter: bool = False
     # camera sampler, ['random', 'fps', ...]
     cam_sampler: str = 'fps'
-    # generate camera method, ['center', 'cycle', 'farthest']; 'centroid' is kept as an alias of 'center'.
+    # generate camera method, ['center', 'cycle', 'farthest', 'rff']; 'centroid' is kept as an alias of 'center'.
     cam_gen_method: str = 'center'
+    # RFF bandwidth range and deterministic seed
+    rff_sigma_min: float = 0.01
+    rff_sigma_max: float = 10.0
+    rff_seed: int = 0
 
     @classmethod
-    def default(cls, n_cameras=4, cam_gen_method='center'):
+    def default(cls, n_cameras=4, cam_gen_method='center', cam_feature=None):
+        if isinstance(n_cameras, (list, tuple)):
+            cam_feature = list(n_cameras)
+            n_cameras = 1
+        if cam_gen_method == 'rff' and cam_feature is None:
+            cam_feature = [256, 4]
         return CameraOptions(
             n_cameras=n_cameras,
+            cam_feature=cam_feature,
             cam_fovy=120.0,
             cam_field_size=[512, 512],
             use_shelter=False,
@@ -216,11 +230,74 @@ class CameraOptions(dict):
     def __str__(self):
         return f'''CameraOptions(
             n_cameras={self.n_cameras},
+            cam_feature={self.cam_feature},
             cam_fovy={self.cam_fovy},
             cam_field_size={self.cam_field_size},
             use_shelter={self.use_shelter},
             cam_sampler={self.cam_sampler},
             cam_gen_method={self.cam_gen_method})'''
+
+
+def _as_feature_config(opt: CameraOptions):
+    cam_feature = getattr(opt, 'cam_feature', None)
+    if cam_feature is None and isinstance(getattr(opt, 'n_cameras', None), (list, tuple)):
+        cam_feature = opt.n_cameras
+    return cam_feature
+
+
+def use_rff_camera_feature(opt: CameraOptions) -> bool:
+    return getattr(opt, 'cam_gen_method', 'center') == 'rff' or isinstance(_as_feature_config(opt), (list, tuple))
+
+
+def get_camera_count(opt: CameraOptions) -> int:
+    n_cameras = getattr(opt, 'n_cameras', 1)
+    if isinstance(n_cameras, (list, tuple)):
+        return 1
+    return int(n_cameras)
+
+
+def get_camera_feature_dim(opt: CameraOptions) -> int:
+    cam_feature = _as_feature_config(opt)
+    if isinstance(cam_feature, (list, tuple)):
+        return int(cam_feature[0])
+    return get_camera_count(opt) * 2
+
+
+def get_rff_feature_config(opt: CameraOptions):
+    cam_feature = _as_feature_config(opt)
+    if not isinstance(cam_feature, (list, tuple)):
+        return None
+    if len(cam_feature) < 2:
+        raise ValueError('RFF cam_feature should be [total_dim, num_scales].')
+    return int(cam_feature[0]), int(cam_feature[1])
+
+
+class MultiScaleRFF(nn.Module):
+    def __init__(self, in_dim=3, total_dim=256, num_scales=4, sigma_min=0.01, sigma_max=10.0, seed=0):
+        super().__init__()
+        if total_dim % (2 * num_scales) != 0:
+            raise ValueError('total_dim must be divisible by 2 * num_scales for sin/cos RFF features.')
+
+        self.num_scales = num_scales
+        self.total_dim = total_dim
+        dim_per_scale = total_dim // num_scales // 2
+        sigmas = np.logspace(np.log10(sigma_min), np.log10(sigma_max), num_scales)
+
+        generator = torch.Generator(device='cpu')
+        generator.manual_seed(seed)
+        for s, sigma in enumerate(sigmas):
+            b_s = torch.randn(in_dim, dim_per_scale, generator=generator) * float(sigma)
+            self.register_buffer(f'B_{s}', b_s)
+
+    def forward(self, x):
+        features = []
+        for s in range(self.num_scales):
+            b_s = getattr(self, f'B_{s}').to(device=x.device, dtype=x.dtype)
+            proj = x @ b_s
+            feat_s = torch.cat([torch.cos(proj), torch.sin(proj)], dim=-1)
+            feat_s = feat_s * (2.0 / feat_s.shape[-1]) ** 0.5
+            features.append(feat_s)
+        return torch.cat(features, dim=-1)
 
 
 class CameraPoints(object):
@@ -375,8 +452,10 @@ def generate_cameras(xyz, opt: CameraOptions):
     if method == 'farthest':
         return generate_cameras_by_farthest(xyz, opt)
     if method == 'cycle':
-        camera_positions, _ = generate_spiral_cameras(xyz, n_cameras=opt.n_cameras * 2, radius=0.5)
+        camera_positions, _ = generate_spiral_cameras(xyz, n_cameras=get_camera_count(opt) * 2, radius=0.5)
         return [], None, None, camera_positions
+    if method == 'rff':
+        return [], None, None, None
     raise ValueError(f'Unknown camera generation method: {method}')
 
 
@@ -387,7 +466,7 @@ def generate_cameras_by_center(xyz, opt):
     :param xyz: [N, 3]
     :return: n_cameras*2 cameras
     """
-    n_cameras = opt.n_cameras
+    n_cameras = get_camera_count(opt)
     cam_fovy = opt.cam_fovy
     cam_width, cam_height = opt.cam_field_size
     cam_sampler = create_sampler(opt.cam_sampler)
@@ -445,7 +524,7 @@ def generate_cameras_by_farthest(xyz, opt):
     :param xyz: [N, 3]
     :return: n_cameras*2 cameras
     """
-    n_cameras = opt.n_cameras
+    n_cameras = get_camera_count(opt)
     cam_fovy = opt.cam_fovy
     cam_width, cam_height = opt.cam_field_size
     cam_sampler = create_sampler(opt.cam_sampler)
@@ -563,6 +642,19 @@ class CameraHelper:
         self.opt = opt
         self.batch_size = batch_size
         self.device = device
+        rff_config = get_rff_feature_config(self.opt) if use_rff_camera_feature(self.opt) else None
+        if rff_config is None:
+            self.rff_encoder = None
+        else:
+            total_dim, num_scales = rff_config or (get_camera_feature_dim(self.opt), 4)
+            self.rff_encoder = MultiScaleRFF(
+                in_dim=3,
+                total_dim=total_dim,
+                num_scales=num_scales,
+                sigma_min=getattr(self.opt, 'rff_sigma_min', 0.01),
+                sigma_max=getattr(self.opt, 'rff_sigma_max', 10.0),
+                seed=getattr(self.opt, 'rff_seed', 0),
+            )
         self.cam_points = CameraPoints(batch_size=self.batch_size, device=self.device)
 
     def init_points(self):
@@ -589,6 +681,14 @@ class CameraHelper:
             xyz_scaled = points_scaler(xyz.unsqueeze(0), scale=scale).squeeze(0)
         else:
             xyz_scaled = xyz
+
+        if use_rff_camera_feature(self.opt):
+            visible_camera = self.rff_encoder(xyz_scaled)
+            self.cam_points.__update_attr__('visible', visible_camera.unsqueeze(0).float())
+            self.cam_points.__update_attr__('depths', None)
+            self.cam_points.__update_attr__('f_cam', visible_camera.float())
+            self.cam_points.__update_attr__('camera_positions', None)
+            return
 
         if method == 'cycle':
             camera_positions, _ = generate_spiral_cameras(xyz_scaled, n_cameras=n_cameras * 2, radius=0.5)

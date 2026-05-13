@@ -13,10 +13,10 @@ from torch.cuda.amp import GradScaler, autocast
 from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
-from backbone.model import ClsHead, PointMC
+from backbone.model_cSSM import ClsHead, PointMC
 
 from scanobjectnn.configs import model_configs
-from scanobjectnn.dataset import ScanObjectNN, scanobjectnn_collate_fn
+from scanobjectnn.dataset_origin import ScanObjectNN, scanobjectnn_collate_fn
 from utils.config import EasyConfig
 from utils.logger import setup_logger_dist, format_dict
 from utils.metrics import Timer, Metric, AverageMeter
@@ -323,6 +323,7 @@ if __name__ == '__main__':
     parser.add_argument("--device", type=int, required=False, default=0)
     parser.add_argument("--alpha", type=float, required=False, default=0.05)
     parser.add_argument("--biase_fn", type=str, required=False, default='origin')
+    parser.add_argument("--ce", action='store_true')
 
 
     args, opts = parser.parse_known_args()

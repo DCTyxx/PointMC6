@@ -366,8 +366,8 @@ if __name__ == '__main__':
     parser.add_argument('--mode', type=str, required=False, default='train', choices=['train', 'finetune', 'resume'])
     parser.add_argument('--ckpt', type=str, required=False, default='')
     parser.add_argument('--seed', type=int, required=False, default=np.random.randint(1, 10000))
-    parser.add_argument('--model_size', type=str, required=False, default='l',
-                        choices=['s', 'l', 'c'])
+    parser.add_argument('--model_size', type=str, required=False, default='l_RFF',
+                        choices=['s', 'l', 'c', 'l_RFF'])
 
     # for dataset
     parser.add_argument('--dataset', type=str, required=False, default='/mnt/data/0/xxyu/data/s3dis')
@@ -394,6 +394,7 @@ if __name__ == '__main__':
     parser.add_argument("--add_info", type=str, required=False, default='')
     parser.add_argument("--device", type=int, required=False, default=2)
     parser.add_argument("--alpha", type=float, required=False, default=1)
+    parser.add_argument("--ce", action='store_true')
 
 
     args, opts = parser.parse_known_args()

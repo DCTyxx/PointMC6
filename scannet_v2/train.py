@@ -3,7 +3,18 @@ import __init__
 import argparse
 import logging
 import os
+import warnings
 from glob import glob
+
+os.environ.setdefault("DEEPSPEED_LOG_LEVEL", "ERROR")
+os.environ.setdefault("TORCH_CPP_LOG_LEVEL", "ERROR")
+logging.getLogger("deepspeed").setLevel(logging.ERROR)
+logging.getLogger("real_accelerator").setLevel(logging.ERROR)
+warnings.filterwarnings("ignore", category=FutureWarning, module="timm")
+warnings.filterwarnings("ignore", message="Importing from timm.models.layers is deprecated.*")
+
+import torch.distributed as dist
+import torch.multiprocessing as mp
 
 import numpy as np
 import torch
@@ -11,7 +22,9 @@ import torch.nn as nn
 import torch.nn.functional as F
 from timm.scheduler.cosine_lr import CosineLRScheduler
 from torch.cuda.amp import GradScaler, autocast
+from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader
+from torch.utils.data.distributed import DistributedSampler
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 
@@ -22,6 +35,37 @@ from utils.config import EasyConfig
 from utils.logger import setup_logger_dist, format_dict, format_list
 from utils.metrics import Timer, Metric, AverageMeter
 from utils.misc import set_random_seed, load_state, save_state, resume_state, cal_model_params
+
+
+def is_distributed(cfg):
+    return getattr(cfg, 'distributed', False)
+
+
+def is_main_process(cfg):
+    return not is_distributed(cfg) or getattr(cfg, 'rank', 0) == 0
+
+
+def unwrap_model(model):
+    return model.module if isinstance(model, DDP) else model
+
+
+def sync_metric_and_meters(cfg, metric, *meters):
+    if not is_distributed(cfg):
+        return
+    for tensor in (metric.intersection, metric.union, metric.count):
+        dist.all_reduce(tensor, op=dist.ReduceOp.SUM)
+    for meter in meters:
+        packed = torch.tensor([meter.sum, meter.count], dtype=torch.float64, device=cfg.torch_device)
+        dist.all_reduce(packed, op=dist.ReduceOp.SUM)
+        meter.sum = packed[0].item()
+        meter.count = int(packed[1].item())
+        meter.avg = meter.sum / max(meter.count, 1)
+
+
+def parse_devices(devices, fallback_device):
+    if devices is None or str(devices).strip() == '':
+        return [int(fallback_device)]
+    return [int(item.strip()) for item in str(devices).split(',') if item.strip() != '']
 
 
 def prepare_exp(cfg):
@@ -45,9 +89,9 @@ def warmup(cfg, model: nn.Module, warmup_loader):
         logging.warning(f'only warmup when train model: {cfg.mode} != "train"')
         return
     model.train()
-    pbar = tqdm(enumerate(warmup_loader), total=warmup_loader.__len__(), desc='Warmup')
+    pbar = tqdm(enumerate(warmup_loader), total=warmup_loader.__len__(), desc='Warmup', disable=not is_main_process(cfg))
     for idx, cam_points in pbar:
-        cam_points.to_cuda(non_blocking=True)
+        cam_points.to_cuda(device=cfg.torch_device, non_blocking=True)
         target = cam_points.y
 
         if len(target.shape)==2:
@@ -60,7 +104,7 @@ def warmup(cfg, model: nn.Module, warmup_loader):
 
 def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, scheduler_steps):
     model.train()
-    pbar = tqdm(enumerate(train_loader), total=train_loader.__len__(), desc='Train')
+    pbar = tqdm(enumerate(train_loader), total=train_loader.__len__(), desc='Train', disable=not is_main_process(cfg))
     m = Metric(cfg.num_classes)
     loss_meter = AverageMeter()
     diff_meter = AverageMeter()
@@ -70,7 +114,7 @@ def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, schedul
         lam = 3e-3 ** lam * 0.2
         scheduler.step(scheduler_steps)
         scheduler_steps += 1
-        cam_points.to_cuda(non_blocking=True)
+        cam_points.to_cuda(device=cfg.torch_device, non_blocking=True)
         
         target = cam_points.y
         if len(target.shape)==2:
@@ -99,17 +143,18 @@ def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, schedul
                              + f"Loss {loss_meter.avg:.4f} "
                              + f"Diff {diff_meter.avg:.4f} "
                              + f"mACC {m.calc_macc():.4f}")
+    sync_metric_and_meters(cfg, m, loss_meter, diff_meter)
     acc, macc, miou, iou = m.calc()
     return loss_meter.avg, diff_meter.avg, miou, macc, iou, acc, scheduler_steps
 
 
 def validate(cfg, model, val_loader, epoch):
     model.eval()
-    pbar = tqdm(enumerate(val_loader), total=val_loader.__len__(), desc='Val')
+    pbar = tqdm(enumerate(val_loader), total=val_loader.__len__(), desc='Val', disable=not is_main_process(cfg))
     m = Metric(cfg.num_classes)
     loss_meter = AverageMeter()
     for idx, cam_points in pbar:
-        cam_points.to_cuda(non_blocking=True)
+        cam_points.to_cuda(device=cfg.torch_device, non_blocking=True)
         target = cam_points.y
 
         if len(target.shape)==2:
@@ -123,17 +168,47 @@ def validate(cfg, model, val_loader, epoch):
         pbar.set_description(f"Val Epoch [{epoch}/{cfg.epochs}] "
                              + f"Loss {loss_meter.avg:.4f} "
                              + f"mACC {m.calc_macc():.4f}")
+    sync_metric_and_meters(cfg, m, loss_meter)
     acc, macc, miou, iou = m.calc()
     return loss_meter.avg, miou, macc, iou, acc
 
 
 def main(cfg):
-    torch.cuda.set_device(cfg.device)
-    set_random_seed(cfg.seed)
+    if is_distributed(cfg):
+        torch.cuda.set_device(cfg.local_rank)
+        cfg.device = cfg.local_rank
+        dist.init_process_group(backend='nccl', init_method='env://', rank=cfg.rank, world_size=cfg.world_size)
+        setup_logger_dist(cfg.log_path, cfg.rank, name=cfg.exp_name)
+    else:
+        torch.cuda.set_device(cfg.device)
+    cfg.torch_device = torch.device(f'cuda:{cfg.device}')
+    set_random_seed(cfg.seed + getattr(cfg, 'rank', 0))
     torch.set_float32_matmul_precision("high")
     torch.backends.cudnn.enabled = True
 
-    logging.info(f'Config:\n{cfg.__str__()}')
+    if is_main_process(cfg):
+        logging.info(f'Config:\n{cfg.__str__()}')
+        logging.info(f"Using cuda:{cfg.device}; distributed={is_distributed(cfg)}; world_size={getattr(cfg, 'world_size', 1)}")
+
+    train_dataset = ScanNetV2(
+            base_dir=cfg.dataset,
+            loop=cfg.train_loop,
+            train=True,
+            warmup=False,
+            voxel_max=cfg.model_cfg.train_cfg.voxel_max,
+            k=cfg.model_cfg.train_cfg.k,
+            grid_size=cfg.model_cfg.train_cfg.grid_size,
+            alpha=cfg.model_cfg.train_cfg.alpha,
+            batch_size=cfg.batch_size,
+            cam_opts=cfg.model_cfg.train_cfg.cam_opts
+    )
+    train_sampler = DistributedSampler(
+        train_dataset,
+        num_replicas=cfg.world_size,
+        rank=cfg.rank,
+        shuffle=True,
+        drop_last=True,
+    ) if is_distributed(cfg) else None
 
     warmup_loader = DataLoader(
         ScanNetV2(
@@ -154,23 +229,13 @@ def main(cfg):
         num_workers=cfg.num_workers,
     )
     train_loader = DataLoader(
-        ScanNetV2(
-            base_dir=cfg.dataset,
-            loop=cfg.train_loop,
-            train=True,
-            warmup=False,
-            voxel_max=cfg.model_cfg.train_cfg.voxel_max,
-            k=cfg.model_cfg.train_cfg.k,
-            grid_size=cfg.model_cfg.train_cfg.grid_size,
-            alpha=cfg.model_cfg.train_cfg.alpha,
-            batch_size=cfg.batch_size,
-            cam_opts=cfg.model_cfg.train_cfg.cam_opts
-        ),
+        train_dataset,
         batch_size=cfg.batch_size,
         collate_fn=scannetv2_collate_fn,
-        shuffle=True,
+        shuffle=(train_sampler is None),
+        sampler=train_sampler,
         pin_memory=True,
-        persistent_workers=True,
+        persistent_workers=cfg.num_workers > 0,
         drop_last=True,
         num_workers=cfg.num_workers,
     )
@@ -190,7 +255,7 @@ def main(cfg):
         batch_size=1,
         collate_fn=scannetv2_collate_fn,
         pin_memory=True,
-        persistent_workers=True,
+        persistent_workers=cfg.num_workers > 0,
         num_workers=cfg.num_workers,
     )
 
@@ -199,15 +264,16 @@ def main(cfg):
         batch_size=cfg.batch_size,
         task_type='segsem',
         alpha=cfg.alpha,
-    ).to('cuda')
+    ).to(cfg.torch_device)
     model = SegSemHead(
         backbone=backbone,
         num_classes=cfg.model_cfg.num_classes,
         bn_momentum=cfg.model_cfg.bn_momentum,
-    ).to('cuda')
+    ).to(cfg.torch_device)
     model_size, trainable_model_size = cal_model_params(model)
-    logging.info('Number of params: %.4f M' % (model_size / 1e6))
-    logging.info('Number of trainable params: %.4f M' % (trainable_model_size / 1e6))
+    if is_main_process(cfg):
+        logging.info('Number of params: %.4f M' % (model_size / 1e6))
+        logging.info('Number of trainable params: %.4f M' % (trainable_model_size / 1e6))
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.decay)
     scaler = GradScaler()
@@ -220,12 +286,17 @@ def main(cfg):
         start_epoch = model_dict['last_epoch'] + 1
         best_epoch = model_dict['best_epoch']
         best_miou = model_dict['best_miou']
-        logging.info(f"Resume model from {cfg.ckpt}, best_miou={best_miou:.4f}, best_epoch={best_epoch}, start_epoch={start_epoch}")
+        if is_main_process(cfg):
+            logging.info(f"Resume model from {cfg.ckpt}, best_miou={best_miou:.4f}, best_epoch={best_epoch}, start_epoch={start_epoch}")
     if cfg.mode == 'finetune':
         model_dict = load_state(model, cfg.ckpt, optimizer=optimizer, scaler=scaler)
         best_epoch = model_dict['best_epoch']
         best_miou = model_dict['best_miou']
-        logging.info(f"Finetune model from {cfg.ckpt}, best_miou={best_miou:.4f}, best_epoch={best_epoch}, start_epoch={start_epoch}")
+        if is_main_process(cfg):
+            logging.info(f"Finetune model from {cfg.ckpt}, best_miou={best_miou:.4f}, best_epoch={best_epoch}, start_epoch={start_epoch}")
+
+    if is_distributed(cfg):
+        model = DDP(model, device_ids=[cfg.device], output_device=cfg.device, find_unused_parameters=True)
 
     steps_per_epoch = len(train_loader)
     scheduler_steps = steps_per_epoch * (start_epoch - 1)
@@ -238,12 +309,14 @@ def main(cfg):
 
     val_miou, val_macc, val_ious, val_accs = 0., 0., [], []
     macc_when_best = 0.
-    writer = SummaryWriter(log_dir=cfg.exp_dir)
+    writer = SummaryWriter(log_dir=cfg.exp_dir) if is_main_process(cfg) else None
     timer = Timer(dec=1)
     timer_meter = AverageMeter()
 
     warmup(cfg, model, warmup_loader)
     for epoch in range(start_epoch, cfg.epochs + 1):
+        if train_sampler is not None:
+            train_sampler.set_epoch(epoch)
         timer.record(f'E{epoch}_start')
         train_loss, train_diff, train_miou, train_macc, train_ious, train_accs, scheduler_steps = train(
             cfg, model, train_loader, optimizer, scheduler, scaler, epoch, scheduler_steps,
@@ -251,7 +324,8 @@ def main(cfg):
         lr = optimizer.param_groups[0]['lr']
         time_cost = timer.record(f'E{epoch}_end')
         timer_meter.update(time_cost)
-        logging.info(
+        if is_main_process(cfg):
+            logging.info(
             f'@E{epoch} train:    '
             + f'miou={train_miou:.4f} macc={train_macc:.4f} oa={train_accs:.4f} loss={train_loss:.4f} '
             + f'diff={train_diff:.4f} lr={lr:.6f}')
@@ -262,16 +336,19 @@ def main(cfg):
                 val_loss, val_miou, val_macc, val_ious, val_accs = validate(
                     cfg, model, val_loader, epoch,
                 )
-            logging.info(f'@E{epoch} val:      '
-                         + f'miou={val_miou:.4f} macc={val_macc:.4f} oa={val_accs:.4f} loss={val_loss:.4f}')
+            if is_main_process(cfg):
+                logging.info(f'@E{epoch} val:      '
+                             + f'miou={val_miou:.4f} macc={val_macc:.4f} oa={val_accs:.4f} loss={val_loss:.4f}')
             if val_miou > best_miou:
-                logging.info(f'@E{epoch} new best: miou {best_miou:.4f} => {val_miou:.4f}')
+                if is_main_process(cfg):
+                    logging.info(f'@E{epoch} new best: miou {best_miou:.4f} => {val_miou:.4f}')
                 is_best = True
                 best_miou = val_miou
                 macc_when_best = val_macc
             else:
-                logging.info(f'@E{epoch} cur best: miou {best_miou:.4f}')
-        if is_best:
+                if is_main_process(cfg):
+                    logging.info(f'@E{epoch} cur best: miou {best_miou:.4f}')
+        if is_best and is_main_process(cfg):
             train_info = {
                 'miou': train_miou,
                 'macc': train_macc,
@@ -293,11 +370,12 @@ def main(cfg):
                          + f'\nval: \n{format_dict(val_info)}'
                          + f'\nious: \n{format_list(ScanNetV2.get_classes(), val_ious)}')
             best_epoch = epoch
-            save_state(cfg.best_small_ckpt_path, model=model)
-            save_state(cfg.best_ckpt_path, model=model, optimizer=optimizer, scaler=scaler,
+            save_state(cfg.best_small_ckpt_path, model=unwrap_model(model))
+            save_state(cfg.best_ckpt_path, model=unwrap_model(model), optimizer=optimizer, scaler=scaler,
                        best_epoch=best_epoch, last_epoch=epoch, best_miou=best_miou)
-        save_state(cfg.last_ckpt_path, model=model, optimizer=optimizer, scaler=scaler,
-                   best_epoch=best_epoch, last_epoch=epoch, best_miou=best_miou)
+        if is_main_process(cfg):
+            save_state(cfg.last_ckpt_path, model=unwrap_model(model), optimizer=optimizer, scaler=scaler,
+                       best_epoch=best_epoch, last_epoch=epoch, best_miou=best_miou)
         if writer is not None and (epoch % cfg.val_freq == 0 or epoch >= cfg.epochs):
             writer.add_scalar('best_miou', best_miou, epoch)
             writer.add_scalar('val_miou', val_miou, epoch)
@@ -311,6 +389,15 @@ def main(cfg):
             writer.add_scalar('lr', lr, epoch)
             writer.add_scalar('time_cost_avg', timer_meter.avg, epoch)
             writer.add_scalar('time_cost', time_cost, epoch)
+
+    if is_distributed(cfg):
+        dist.destroy_process_group()
+
+
+def main_worker(local_rank, cfg):
+    cfg.local_rank = local_rank
+    cfg.rank = local_rank
+    main(cfg)
 
 
 if __name__ == '__main__':
@@ -327,7 +414,7 @@ if __name__ == '__main__':
     parser.add_argument('--dataset', type=str, required=False, default='data/scannetv2')
     parser.add_argument('--train_loop', type=int, required=False, default=10)
     parser.add_argument('--val_loop', type=int, required=False, default=1)
-    parser.add_argument('--batch_size', type=int, required=False, default=2)
+    parser.add_argument('--batch_size', type=int, required=False, default=3)
     parser.add_argument('--num_workers', type=int, required=False, default=16)
     parser.add_argument("--strain", action='store_true')
 
@@ -347,6 +434,8 @@ if __name__ == '__main__':
     parser.add_argument("--use_cp", action='store_true')
     parser.add_argument("--add_info", type=str, required=True, default='')
     parser.add_argument("--device", type=int, required=False, default=0)
+    parser.add_argument("--devices", type=str, required=False, default="2,4",
+                        help="GPU id list for single-node training, e.g. '0' or '0,1,2'. Overrides --device when set.")
     parser.add_argument("--alpha", type=float, required=False, default=1)
     parser.add_argument("--ce", action='store_true')
 
@@ -368,9 +457,26 @@ if __name__ == '__main__':
     cfg.num_classes = 20
     cfg.ignore_index = 20
 
+    devices = parse_devices(cfg.devices, cfg.device)
+    cfg.visible_devices = ','.join(str(d) for d in devices)
+    if cfg.devices:
+        os.environ['CUDA_VISIBLE_DEVICES'] = cfg.visible_devices
+        cfg.device = 0
+
     prepare_exp(cfg)
 
     if cfg.strain:
-        import torch.multiprocessing
         torch.multiprocessing.set_sharing_strategy('file_system')
-    main(cfg)
+
+    if len(devices) > 1:
+        cfg.distributed = True
+        cfg.world_size = len(devices)
+        os.environ.setdefault('MASTER_ADDR', '127.0.0.1')
+        os.environ.setdefault('MASTER_PORT', str(29500 + (os.getpid() % 1000)))
+        mp.spawn(main_worker, nprocs=cfg.world_size, args=(cfg,))
+    else:
+        cfg.distributed = False
+        cfg.world_size = 1
+        cfg.rank = 0
+        cfg.local_rank = 0
+        main(cfg)
