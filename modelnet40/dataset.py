@@ -4,12 +4,12 @@ from pathlib import Path
 
 import h5py
 import torch
+import numpy as np
 from torch.utils.data import Dataset
 
 from backbone.camera import CameraOptions, CameraHelper, make_cam_points, merge_cam_points
 
-from utils.subsample import trunc_sample
-
+from backbone.data_augmentation import Compose
 
 class ModelNet40(Dataset):
     def __init__(self,
@@ -44,44 +44,76 @@ class ModelNet40(Dataset):
         self.datas = torch.cat(datas)
         self.label = torch.cat(label)
 
+
+        # data_augment = [
+        #     dict(type='RandomRotate', angle=[-1, 1], axis='z', always_apply=True),
+        #     dict(type='RandomScale', scale=[0.9, 1.1]),
+        #     dict(type='RandomJitter', sigma=0.005, clip=0.02),
+        #     dict(type='RandomDropout', p=0.5, drop_augment=0.5),
+        #     dict(type='RandomShuffle'),
+        # ]
+
+        train_transform = [
+            dict(type="CenterShift", apply_z=False),
+            dict(type="RandomRotate", angle=[-1, 1], axis="z", p=1.0),
+            dict(type="RandomScale", scale=[0.8, 1.2]),
+            dict(type="RandomShift", shift=[-0.1, 0.1], p=1.0),
+            dict(type="RandomJitter", sigma=0.01, clip=0.05),
+            dict(type="RandomDropout", dropout_ratio=0.2, dropout_application_ratio=0.5),
+            dict(type="RandomShuffle"),
+            dict(type="RandomSample", num_points=self.num_points),
+        ]
+
+        self.data_augment = Compose(train_transform) if self.train else None
+
+
+
     def __len__(self):
         return self.datas.shape[0]
 
     def __getitem__(self, idx):
-        xyz = self.datas[idx]
-        label = self.label[idx]
+        xyz = self.datas[idx].clone().numpy().astype("float32")
+        label = self.label[idx].long().squeeze()
 
-        # 随机缩放
+        data_dict = {"coord": xyz}
+
+        if self.data_augment is not None:
+            data_dict = self.data_augment(data_dict)
+
+        xyz = torch.from_numpy(np.ascontiguousarray(data_dict["coord"])).float()
+
+        # 将坐标平移到正坐标空间
+        xyz = xyz - xyz.min(dim=0, keepdim=True)[0]
+
+        height = xyz[:, 2:3] * 4
+        height = height - height.min(dim=0, keepdim=True)[0]
+
         if self.train:
-            scale = torch.rand((3,)) * (3/2 - 2/3) + 2/3
-            xyz = xyz * scale
-            xyz = xyz[torch.randperm(xyz.shape[0])]
+            height = height + torch.empty((1, 1)).uniform_(-0.2, 0.2) * 4
 
-        # 随机采样
-        xyz, _ = trunc_sample(xyz.unsqueeze(0), self.num_points)
-        xyz = xyz.squeeze(0)
-
-        xyz -= xyz.min(dim=0)[0]
-        height = xyz[:, 2:] * 4
-        height -= height.min(dim=0, keepdim=True)[0]
-        if self.train:
-            height += torch.empty((1, 1)).uniform_(-0.2, 0.2) * 4
         feature = torch.cat([xyz, height], dim=-1)
 
-        cam_helper = CameraHelper(self.cam_opts, batch_size=self.batch_size, device=xyz.device)
-        # 进行映射 
+        cam_helper = CameraHelper(
+            self.cam_opts,
+            batch_size=self.batch_size,
+            device=xyz.device
+        )
+
         cam_helper.projects(xyz)
         cam_helper.cam_points.__update_attr__('p', xyz)
+
         cam_helper.cam_points = make_cam_points(
-            cam_points = cam_helper.cam_points, 
-            ks= self.k, 
+            cam_points=cam_helper.cam_points,
+            ks=self.k,
             grid_size=None,
-            n_samples=self.n_samples, 
-            up_sample=False, 
+            n_samples=self.n_samples,
+            up_sample=False,
             alpha=self.alpha
         )
+
         cam_helper.cam_points.__update_attr__('y', label)
         cam_helper.cam_points.__update_attr__('f', feature)
+
         return cam_helper.cam_points
 
 
