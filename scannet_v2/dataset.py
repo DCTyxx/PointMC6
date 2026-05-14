@@ -159,18 +159,39 @@ class ScanNetV2(Dataset):
     def get_classes(cls):
         return cls.classes
 
+    @staticmethod
+    def _unpack_scene(data):
+        if isinstance(data, dict):
+            xyz = data['coord']
+            col = data['color']
+            norm = data['normal']
+            instance = data.get('instance', None)
+            if 'segment20' in data:
+                lbl = data['segment20']
+            elif 'semantic_gt20' in data:
+                lbl = data['semantic_gt20']
+            elif 'segment' in data:
+                lbl = data['segment']
+            else:
+                raise KeyError('Expected segment20, semantic_gt20, or segment in ScanNetV2 dict data.')
+            return xyz, col, norm, instance, lbl
+
+        if isinstance(data, (tuple, list)):
+            if len(data) == 5:
+                xyz, col, norm, instance, lbl = data
+                return xyz, col, norm, instance, lbl
+            if len(data) == 4:
+                xyz, col, norm, lbl = data
+                return xyz, col, norm, None, lbl
+
+        raise TypeError(f'Unsupported ScanNetV2 sample format: {type(data)}')
+
     def __getitem__(self, idx):
         if not self.train:
             return self.get_test_item(idx)
 
         idx //= self.loop
-        # xyz, col, norm, lbl = self.datas[idx]
-
-        xyz = self.datas[idx]['coord']
-        col = self.datas[idx]['color']
-        norm = self.datas[idx]['normal']
-        lbl = self.datas[idx]['semantic_gt20']
-        lbl_200 = self.datas[idx]['semantic_gt200']
+        xyz, col, norm, instance, lbl = self._unpack_scene(self.datas[idx])
 
         # 数据增强，旋转
         angle = random.random() * 2 * math.pi
@@ -182,10 +203,11 @@ class ScanNetV2(Dataset):
         xyz = self.els(xyz) # 弹性形变数据增强
         xyz -= xyz.min(axis=0)[0]
         
-        xyz = torch.from_numpy(xyz).float()
-        col = torch.from_numpy(col).float()
-        norm = torch.from_numpy(norm).float()
-        lbl = torch.from_numpy(lbl).long()
+        xyz = torch.from_numpy(xyz).float() if isinstance(xyz, np.ndarray) else xyz.float()
+        col = torch.from_numpy(col).float() if isinstance(col, np.ndarray) else col.float()
+        norm = torch.from_numpy(norm).float() if isinstance(norm, np.ndarray) else norm.float()
+        lbl = torch.from_numpy(lbl).long() if isinstance(lbl, np.ndarray) else lbl.long()
+        instance = torch.from_numpy(instance).long() if isinstance(instance, np.ndarray) else (instance.long() if instance is not None else None)
 
 
         # here grid size is assumed 0.02, so estimated downsampling ratio is ~1.5 (2.5 / 1.5 = 1.66) 
@@ -204,6 +226,7 @@ class ScanNetV2(Dataset):
         rgb = col.clone()
         lbl = lbl[indices]
         norm = norm[indices]
+        instance = instance[indices] if instance is not None else None
 
         # 数据增强，颜色抖动
         if random.random() < 0.2:
@@ -237,6 +260,8 @@ class ScanNetV2(Dataset):
         cam_helper.cam_points.__update_attr__('f', feature)
         cam_helper.cam_points.__update_attr__('y', lbl)
         cam_helper.cam_points.__update_attr__('rgb', rgb)
+        if instance is not None:
+            cam_helper.cam_points.__update_attr__('instance', instance)
         return cam_helper.cam_points
 
     def get_test_item(self, idx):
@@ -248,11 +273,7 @@ class ScanNetV2(Dataset):
         aug %= augs
 
         idx //= self.loop
-        xyz = self.datas[idx]['coord']
-        col = self.datas[idx]['color']
-        norm = self.datas[idx]['normal']
-        lbl = self.datas[idx]['semantic_gt20']
-        lbl_200 = self.datas[idx]['semantic_gt200']
+        xyz, col, norm, instance, lbl = self._unpack_scene(self.datas[idx])
 
 
         # 数据增强，旋转
@@ -266,10 +287,11 @@ class ScanNetV2(Dataset):
         xyz -= xyz.min(axis=0)[0]
         
 
-        xyz = torch.from_numpy(xyz).float()
-        col = torch.from_numpy(col).float()
-        norm = torch.from_numpy(norm).float()
-        lbl = torch.from_numpy(lbl).long()
+        xyz = torch.from_numpy(xyz).float() if isinstance(xyz, np.ndarray) else xyz.float()
+        col = torch.from_numpy(col).float() if isinstance(col, np.ndarray) else col.float()
+        norm = torch.from_numpy(norm).float() if isinstance(norm, np.ndarray) else norm.float()
+        lbl = torch.from_numpy(lbl).long() if isinstance(lbl, np.ndarray) else lbl.long()
+        instance = torch.from_numpy(instance).long() if isinstance(instance, np.ndarray) else (instance.long() if instance is not None else None)
 
         indices = grid_subsampling_test(xyz, 0.02, 2.5 / 1.5, pick=pick)
         xyz = xyz[indices]
@@ -277,6 +299,7 @@ class ScanNetV2(Dataset):
         col = col[indices].float()
         rgb = col.clone()
         norm = norm[indices]
+        instance = instance[indices] if instance is not None else None
 
         col.mul_(1 / 250.)
 
@@ -299,6 +322,8 @@ class ScanNetV2(Dataset):
         cam_helper.cam_points.__update_attr__('f', feature)
         cam_helper.cam_points.__update_attr__('y', lbl)
         cam_helper.cam_points.__update_attr__('rgb', rgb)
+        if instance is not None:
+            cam_helper.cam_points.__update_attr__('instance', instance)
         return cam_helper.cam_points
 
 

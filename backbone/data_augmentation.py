@@ -652,6 +652,333 @@ class ElasticDistortion:
         return data_dict
 
 
+# get_instance_masks: 根据 instance/segment 选出要做实例级增强的实例 mask。
+def get_instance_masks(data_dict, segment_ignore_index=-1, p=0.5):
+    if "instance" not in data_dict or "segment" not in data_dict:
+        return []
+    instance = data_dict["instance"]
+    segment = data_dict["segment"]
+    valid_mask = segment != segment_ignore_index
+    instance_ids = np.unique(instance[valid_mask])
+    instance_ids = instance_ids[instance_ids >= 0]
+    if len(instance_ids) == 0:
+        return []
+    chosen = instance_ids[np.random.rand(len(instance_ids)) < p]
+    return [instance == inst_id for inst_id in chosen]
+
+
+# InstanceParser: 重新整理实例 id，并生成每个点的实例中心与实例 bbox 信息。
+class InstanceParser:
+    def __init__(self, segment_ignore_index=(-1, 0, 1), instance_ignore_index=-1):
+        self.segment_ignore_index = tuple(segment_ignore_index) if isinstance(segment_ignore_index, (list, tuple)) else (segment_ignore_index,)
+        self.instance_ignore_index = instance_ignore_index
+
+    def __call__(self, data_dict):
+        if "coord" not in data_dict or "segment" not in data_dict or "instance" not in data_dict:
+            return data_dict
+        coord = data_dict["coord"]
+        segment = data_dict["segment"]
+        instance = data_dict["instance"].copy()
+        mask = ~np.isin(segment, self.segment_ignore_index)
+        instance[~mask] = self.instance_ignore_index
+        unique, inverse = np.unique(instance[mask], return_inverse=True)
+        instance_num = len(unique)
+        instance[mask] = inverse
+
+        centroid = np.ones((coord.shape[0], 3), dtype=coord.dtype) * self.instance_ignore_index
+        bbox = np.ones((instance_num, 8), dtype=coord.dtype) * self.instance_ignore_index
+        vacancy = [index for index in self.segment_ignore_index if index >= 0]
+
+        for instance_id in range(instance_num):
+            mask_ = instance == instance_id
+            coord_ = coord[mask_]
+            if coord_.size == 0:
+                continue
+            bbox_min = coord_.min(0)
+            bbox_max = coord_.max(0)
+            bbox_centroid = coord_.mean(0)
+            bbox_center = (bbox_max + bbox_min) / 2
+            bbox_size = bbox_max - bbox_min
+            bbox_theta = np.zeros(1, dtype=coord.dtype)
+            bbox_class = np.array([segment[mask_][0]], dtype=coord.dtype)
+            if vacancy:
+                bbox_class -= np.greater(bbox_class, vacancy).sum()
+            centroid[mask_] = bbox_centroid
+            bbox[instance_id] = np.concatenate([bbox_center, bbox_size, bbox_theta, bbox_class])
+
+        data_dict["instance"] = instance
+        data_dict["instance_centroid"] = centroid
+        data_dict["bbox"] = bbox
+        return data_dict
+
+
+# InstanceRotate: 对随机选中的实例绕指定轴旋转，不改变其它实例位置。
+class InstanceRotate:
+    def __init__(self, angle=(-1, 1), axis="z", p=0.5, segment_ignore_index=-1):
+        self.angle = angle
+        self.axis = axis
+        self.p = p
+        self.segment_ignore_index = segment_ignore_index
+
+    def _rot_matrix(self, angle, dtype):
+        c = np.cos(angle)
+        s = np.sin(angle)
+        if self.axis == "x":
+            mat = [[1, 0, 0], [0, c, -s], [0, s, c]]
+        elif self.axis == "y":
+            mat = [[c, 0, s], [0, 1, 0], [-s, 0, c]]
+        elif self.axis == "z":
+            mat = [[c, -s, 0], [s, c, 0], [0, 0, 1]]
+        else:
+            raise ValueError(f"Unsupported axis: {self.axis}")
+        return np.asarray(mat, dtype=dtype)
+
+    def __call__(self, data_dict):
+        if "coord" not in data_dict:
+            return data_dict
+        for inst_mask in get_instance_masks(data_dict, self.segment_ignore_index, self.p):
+            coords = data_dict["coord"][inst_mask]
+            if len(coords) == 0:
+                continue
+            angle = np.random.uniform(self.angle[0], self.angle[1]) * np.pi
+            rot = self._rot_matrix(angle, data_dict["coord"].dtype)
+            center = coords.mean(axis=0)
+            data_dict["coord"][inst_mask] = np.dot(coords - center, rot.T) + center
+            if "normal" in data_dict:
+                data_dict["normal"][inst_mask] = np.dot(data_dict["normal"][inst_mask], rot.T)
+        return data_dict
+
+
+# InstanceShift: 对随机选中的实例做独立平移。
+class InstanceShift:
+    def __init__(self, shift_range=(0, 0, 0), p=0.5, segment_ignore_index=-1):
+        self.shift_range = shift_range
+        self.p = p
+        self.segment_ignore_index = segment_ignore_index
+
+    def __call__(self, data_dict):
+        if "coord" not in data_dict:
+            return data_dict
+        shift_range = np.asarray(self.shift_range, dtype=data_dict["coord"].dtype)
+        for inst_mask in get_instance_masks(data_dict, self.segment_ignore_index, self.p):
+            shift = np.random.uniform(-shift_range, shift_range).astype(data_dict["coord"].dtype)
+            data_dict["coord"][inst_mask] += shift
+        return data_dict
+
+
+# InstanceFlip: 围绕实例自身中心随机翻转 x/y 方向。
+class InstanceFlip:
+    def __init__(self, flip_prob=0.5, p=0.5, segment_ignore_index=-1):
+        self.flip_prob = flip_prob
+        self.p = p
+        self.segment_ignore_index = segment_ignore_index
+
+    def __call__(self, data_dict):
+        if "coord" not in data_dict:
+            return data_dict
+        for inst_mask in get_instance_masks(data_dict, self.segment_ignore_index, self.p):
+            coords = data_dict["coord"][inst_mask]
+            if len(coords) == 0:
+                continue
+            center = coords.mean(axis=0)
+            centered = coords - center
+            if np.random.rand() < self.flip_prob:
+                centered[:, 0] = -centered[:, 0]
+                if "normal" in data_dict:
+                    data_dict["normal"][inst_mask, 0] = -data_dict["normal"][inst_mask, 0]
+            if np.random.rand() < self.flip_prob:
+                centered[:, 1] = -centered[:, 1]
+                if "normal" in data_dict:
+                    data_dict["normal"][inst_mask, 1] = -data_dict["normal"][inst_mask, 1]
+            data_dict["coord"][inst_mask] = centered + center
+        return data_dict
+
+
+# InstanceScale: 对随机选中的实例围绕自身中心缩放。
+class InstanceScale:
+    def __init__(self, scale=(0.95, 1.05), p=0.5, segment_ignore_index=-1):
+        self.scale = scale
+        self.p = p
+        self.segment_ignore_index = segment_ignore_index
+
+    def __call__(self, data_dict):
+        if "coord" not in data_dict:
+            return data_dict
+        for inst_mask in get_instance_masks(data_dict, self.segment_ignore_index, self.p):
+            coords = data_dict["coord"][inst_mask]
+            if len(coords) == 0:
+                continue
+            center = coords.mean(axis=0)
+            scale = np.random.uniform(self.scale[0], self.scale[1])
+            data_dict["coord"][inst_mask] = (coords - center) * scale + center
+        return data_dict
+
+
+# InstanceCrop: 在实例 bbox 内随机保留一个子区域，区域外点标成 ignore。
+class InstanceCrop:
+    def __init__(self, crop_ratio=(0.3, 0.8), p=0.5, segment_ignore_index=-1, instance_ignore_index=-1):
+        self.crop_ratio = crop_ratio
+        self.p = p
+        self.segment_ignore_index = segment_ignore_index
+        self.instance_ignore_index = instance_ignore_index
+
+    def __call__(self, data_dict):
+        if "coord" not in data_dict or "segment" not in data_dict:
+            return data_dict
+        for inst_mask in get_instance_masks(data_dict, self.segment_ignore_index, self.p):
+            indices = np.where(inst_mask)[0]
+            if indices.size == 0:
+                continue
+            coords = data_dict["coord"][indices]
+            bbox_min = coords.min(axis=0)
+            bbox_max = coords.max(axis=0)
+            bbox_size = bbox_max - bbox_min
+            if np.all(bbox_size == 0):
+                continue
+            crop_ratio = np.random.uniform(self.crop_ratio[0], self.crop_ratio[1], 3).astype(data_dict["coord"].dtype)
+            crop_size = bbox_size * crop_ratio
+            start = bbox_min + np.random.rand(3).astype(data_dict["coord"].dtype) * np.maximum(bbox_size - crop_size, 0)
+            end = start + crop_size
+            inside = np.all((coords >= start) & (coords <= end), axis=1)
+            outside_indices = indices[~inside]
+            if outside_indices.size == 0:
+                continue
+            data_dict["segment"][outside_indices] = self.segment_ignore_index
+            if "instance" in data_dict:
+                data_dict["instance"][outside_indices] = self.instance_ignore_index
+        return data_dict
+
+
+# InstanceDropOut: 随机把实例内部一部分点标成 ignore，模拟实例局部缺失。
+class InstanceDropOut:
+    def __init__(self, drop_ratio=0.6, p=0.5, segment_ignore_index=-1, instance_ignore_index=-1):
+        self.drop_ratio = drop_ratio
+        self.p = p
+        self.segment_ignore_index = segment_ignore_index
+        self.instance_ignore_index = instance_ignore_index
+
+    def __call__(self, data_dict):
+        if "segment" not in data_dict:
+            return data_dict
+        for inst_mask in get_instance_masks(data_dict, self.segment_ignore_index, self.p):
+            indices = np.where(inst_mask)[0]
+            if indices.size == 0:
+                continue
+            drop_count = int(len(indices) * self.drop_ratio)
+            if drop_count <= 0:
+                continue
+            drop_indices = np.random.choice(indices, drop_count, replace=False)
+            data_dict["segment"][drop_indices] = self.segment_ignore_index
+            if "instance" in data_dict:
+                data_dict["instance"][drop_indices] = self.instance_ignore_index
+        return data_dict
+
+
+# InstanceColorDropout: 随机把选中实例的颜色置为固定值，降低颜色依赖。
+class InstanceColorDropout:
+    def __init__(self, drop_value=0, p=0.5, segment_ignore_index=-1):
+        self.drop_value = drop_value
+        self.p = p
+        self.segment_ignore_index = segment_ignore_index
+
+    def __call__(self, data_dict):
+        if "color" not in data_dict:
+            return data_dict
+        for inst_mask in get_instance_masks(data_dict, self.segment_ignore_index, self.p):
+            data_dict["color"][inst_mask] = self.drop_value
+        return data_dict
+
+
+# SwapInstances: 成对交换实例中心位置，保持每个实例内部结构不变。
+class SwapInstances:
+    def __init__(self, p=0.5, segment_ignore_index=-1):
+        self.p = p
+        self.segment_ignore_index = segment_ignore_index
+
+    def __call__(self, data_dict):
+        if "coord" not in data_dict:
+            return data_dict
+        inst_masks = get_instance_masks(data_dict, self.segment_ignore_index, 1.0)
+        if len(inst_masks) < 2:
+            return data_dict
+        np.random.shuffle(inst_masks)
+        for pair_idx in range(len(inst_masks) // 2):
+            if np.random.rand() >= self.p:
+                continue
+            inst_mask1 = inst_masks[2 * pair_idx]
+            inst_mask2 = inst_masks[2 * pair_idx + 1]
+            coords1 = data_dict["coord"][inst_mask1].copy()
+            coords2 = data_dict["coord"][inst_mask2].copy()
+            if len(coords1) == 0 or len(coords2) == 0:
+                continue
+            offset = coords2.mean(axis=0) - coords1.mean(axis=0)
+            data_dict["coord"][inst_mask1] = coords1 + offset
+            data_dict["coord"][inst_mask2] = coords2 - offset
+        return data_dict
+
+
+# InstanceCutMix: 从 HDF5 实例库中采样实例并拼接进当前场景。
+class InstanceCutMix:
+    def __init__(self, db_path, num_instances=10, classes=(0, 1, 2, 3, 4, 5, 6, 7)):
+        self.db_path = db_path
+        self.num_instances = num_instances
+        self.classes = classes
+        self.h5f = None
+        self.counts = {}
+
+    def _open(self):
+        if self.h5f is not None:
+            return
+        import h5py
+        self.h5f = h5py.File(self.db_path, "r")
+        for cls in self.classes:
+            self.counts[cls] = self.h5f[f"class_{cls}"].attrs["count"]
+
+    def __call__(self, data_dict):
+        if "coord" not in data_dict or "segment" not in data_dict or "instance" not in data_dict:
+            return data_dict
+        self._open()
+        new_ins_id = int(data_dict["instance"].max()) + 1 if len(data_dict["instance"]) > 0 else 0
+        coord_dtype = data_dict["coord"].dtype
+        segment_dtype = data_dict["segment"].dtype
+        instance_dtype = data_dict["instance"].dtype
+
+        for _ in range(self.num_instances):
+            cls = np.random.choice(self.classes)
+            idx = np.random.randint(0, self.counts[cls])
+            data = self.h5f[f"class_{cls}"][str(idx)][...]
+            inst_coord = data[:, :3].astype(coord_dtype, copy=True)
+
+            dyaw = np.random.uniform(-np.pi, np.pi)
+            c, s = np.cos(dyaw), np.sin(dyaw)
+            rot = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=coord_dtype)
+            inst_coord = inst_coord @ rot.T
+
+            scale = np.random.uniform(0.9, 1.1)
+            inst_centroid = inst_coord.mean(axis=0)
+            inst_coord = (inst_coord - inst_centroid) * scale + inst_centroid
+            inst_coord[:, 0:2] += inst_centroid[0:2] * (np.random.uniform(0.5, 2.0) - 1)
+
+            inst_instance = np.full(len(inst_coord), new_ins_id, dtype=instance_dtype)
+            inst_segment = np.full(len(inst_coord), cls, dtype=segment_dtype)
+            new_ins_id += 1
+
+            data_dict["coord"] = np.vstack([data_dict["coord"], inst_coord])
+            data_dict["segment"] = np.hstack([data_dict["segment"], inst_segment])
+            data_dict["instance"] = np.hstack([data_dict["instance"], inst_instance])
+
+            if "strength" in data_dict and data.shape[1] >= 4:
+                inst_strength = data[:, 3:4].astype(data_dict["strength"].dtype, copy=True)
+                data_dict["strength"] = np.vstack([data_dict["strength"], inst_strength])
+            if "color" in data_dict:
+                inst_color = np.zeros((len(inst_coord), data_dict["color"].shape[1]), dtype=data_dict["color"].dtype)
+                data_dict["color"] = np.vstack([data_dict["color"], inst_color])
+            if "normal" in data_dict:
+                inst_normal = np.zeros((len(inst_coord), 3), dtype=data_dict["normal"].dtype)
+                data_dict["normal"] = np.vstack([data_dict["normal"], inst_normal])
+        return data_dict
+
+
 TRANSFORMS = {
     cls.__name__: cls
     for cls in [
@@ -691,6 +1018,16 @@ TRANSFORMS = {
         NormalizeNormal,
         RandomNormalNoise,
         ElasticDistortion,
+        InstanceParser,
+        InstanceRotate,
+        InstanceShift,
+        InstanceFlip,
+        InstanceScale,
+        InstanceCrop,
+        InstanceDropOut,
+        InstanceColorDropout,
+        SwapInstances,
+        InstanceCutMix,
     ]
 }
 

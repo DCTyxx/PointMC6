@@ -208,7 +208,10 @@ def main(cfg):
             grid_size=cfg.model_cfg.train_cfg.grid_size,
             alpha=cfg.model_cfg.train_cfg.alpha,
             batch_size=cfg.batch_size,
-            cam_opts=cfg.model_cfg.train_cfg.cam_opts
+            cam_opts=cfg.model_cfg.train_cfg.cam_opts,
+            train_transform=getattr(cfg.model_cfg.train_cfg, 'train_transform', None),
+            train_geom_transform=getattr(cfg.model_cfg.train_cfg, 'train_geom_transform', None),
+            train_color_transform=getattr(cfg.model_cfg.train_cfg, 'train_color_transform', None)
     )
     train_sampler = DistributedSampler(
         train_dataset,
@@ -229,7 +232,10 @@ def main(cfg):
             grid_size=cfg.model_cfg.warmup_cfg.grid_size,
             alpha=cfg.model_cfg.warmup_cfg.alpha,
             batch_size=1,
-            cam_opts=cfg.model_cfg.warmup_cfg.cam_opts
+            cam_opts=cfg.model_cfg.warmup_cfg.cam_opts,
+            train_transform=getattr(cfg.model_cfg.warmup_cfg, 'train_transform', None),
+            train_geom_transform=getattr(cfg.model_cfg.warmup_cfg, 'train_geom_transform', None),
+            train_color_transform=getattr(cfg.model_cfg.warmup_cfg, 'train_color_transform', None)
         ),
         batch_size=1,
         collate_fn=scannetv2_collate_fn,
@@ -258,7 +264,10 @@ def main(cfg):
             grid_size=cfg.model_cfg.train_cfg.grid_size,
             alpha=cfg.model_cfg.train_cfg.alpha,
             batch_size=1,
-            cam_opts=cfg.model_cfg.train_cfg.cam_opts
+            cam_opts=cfg.model_cfg.train_cfg.cam_opts,
+            train_transform=getattr(cfg.model_cfg.train_cfg, 'train_transform', None),
+            train_geom_transform=getattr(cfg.model_cfg.train_cfg, 'train_geom_transform', None),
+            train_color_transform=getattr(cfg.model_cfg.train_cfg, 'train_color_transform', None)
         ),
         batch_size=1,
         collate_fn=scannetv2_collate_fn,
@@ -422,8 +431,7 @@ if __name__ == '__main__':
     parser.add_argument('--mode', type=str, required=False, default='train', choices=['train', 'finetune', 'resume'])
     parser.add_argument('--ckpt', type=str, required=False, default='')
     parser.add_argument('--seed', type=int, required=False, default=np.random.randint(1, 10000))
-    parser.add_argument('--model_size', type=str, required=False, default='l2',
-                        choices=['s', 'l', 'l2'])
+    parser.add_argument('--model_size', type=str, required=False, default='l_RFF', choices=['l', 'l_RFF'])
 
     # for dataset
     parser.add_argument('--dataset', type=str, required=False, default='data/scannetv2')

@@ -15,6 +15,15 @@ class ScanNetV2Config(EasyConfig):
         self.voxel_max = 80000
         self.cam_opts = CameraOptions.default(cam_gen_method='rff', cam_feature=[256, 4])
         self.alpha = 0.1
+        self.train_transform = [
+            dict(type='InstanceShift', p=0.2, shift_range=[0.1, 0.1, 0.1]),
+            dict(type='InstanceRotate', p=0.2, axis='z', angle=[-0.25, 0.25]),
+            dict(type='InstanceFlip', p=0.2, flip_prob=0.5),
+            dict(type='InstanceScale', p=0.2, scale=[0.9, 1.1]),
+            dict(type="InstanceDropOut", p=0.1, drop_ratio=0.5),
+            dict(type="InstanceColorDropout", p=0.2, drop_value=0),
+            dict(type="SwapInstances", p=0.2),
+        ]
         if self.alpha == 0:
             self.cam_opts.n_cameras = 1  # whatever
 

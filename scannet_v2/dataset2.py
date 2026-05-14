@@ -128,6 +128,9 @@ class ScanNetV2(Dataset):
                  serialize=False,
                  order_list=None,
                  hwd=False,
+                 train_transform=None,
+                 train_geom_transform=None,
+                 train_color_transform=None,
         ):
         self.data_root = Path(base_dir)
         self.split = "train" if train else "val"
@@ -151,7 +154,7 @@ class ScanNetV2(Dataset):
             max_n = 0
             selected_data = self.data_paths[0]
             for data in self.data_paths:
-                n = torch.load(data)[0].shape[0]
+                n = self._unpack_scene(torch.load(data))[0].shape[0]
                 if n > max_n:
                     max_n = n
                     selected_data = data
@@ -159,17 +162,20 @@ class ScanNetV2(Dataset):
             self.data_paths = [selected_data]
 
         self.datas = [torch.load(path) for path in self.data_paths]
-        self.train_geom_transform = Compose([
+        self.train_transform = Compose(train_transform) if self.train and train_transform is not None else None
+        default_geom_transform = [
             dict(type='RandomRotate', angle=[-1, 1], axis='z', always_apply=True),
             dict(type='RandomScale', scale=[0.95, 1.05]),
             dict(type='RandomJitter', sigma=0.005, clip=0.02),
             dict(type='ElasticDistortion', distortion_params=[[0.2, 0.2], [0.8, 0.8]], p=0.5),
-        ]) if self.train else None
-        self.train_color_transform = Compose([
+        ]
+        default_color_transform = [
             dict(type='ChromaticAutoContrast', p=0.2),
             dict(type='RandomColorDrop', p=0.2, color_augment=0.0),
             dict(type='NormalizeColor'),
-        ]) if self.train else None
+        ]
+        self.train_geom_transform = Compose(default_geom_transform if train_geom_transform is None else train_geom_transform) if self.train else None
+        self.train_color_transform = Compose(default_color_transform if train_color_transform is None else train_color_transform) if self.train else None
         self.els = ElasticDistortion() # 仅保留给当前 test-time 路径使用
 
 
@@ -202,12 +208,40 @@ class ScanNetV2(Dataset):
     def get_classes(cls):
         return cls.classes
 
+
+    @staticmethod
+    def _unpack_scene(data):
+        if isinstance(data, dict):
+            xyz = data['coord']
+            col = data['color']
+            norm = data['normal']
+            instance = data.get('instance', None)
+            if 'segment20' in data:
+                lbl = data['segment20']
+            elif 'semantic_gt20' in data:
+                lbl = data['semantic_gt20']
+            elif 'segment' in data:
+                lbl = data['segment']
+            else:
+                raise KeyError('Expected segment20, semantic_gt20, or segment in ScanNetV2 dict data.')
+            return xyz, col, norm, instance, lbl
+
+        if isinstance(data, (tuple, list)):
+            if len(data) == 5:
+                xyz, col, norm, instance, lbl = data
+                return xyz, col, norm, instance, lbl
+            if len(data) == 4:
+                xyz, col, norm, lbl = data
+                return xyz, col, norm, None, lbl
+
+        raise TypeError(f'Unsupported ScanNetV2 sample format: {type(data)}')
+
     def __getitem__(self, idx):
         if not self.train:
             return self.get_test_item(idx)
 
         idx //= self.loop
-        xyz, col, norm, lbl = self.datas[idx]
+        xyz, col, norm, instance, lbl = self._unpack_scene(self.datas[idx])
 
         if torch.is_tensor(xyz):
             xyz = xyz.detach().cpu().numpy()
@@ -215,19 +249,30 @@ class ScanNetV2(Dataset):
             col = col.detach().cpu().numpy()
         if torch.is_tensor(norm):
             norm = norm.detach().cpu().numpy()
+        if instance is not None and torch.is_tensor(instance):
+            instance = instance.detach().cpu().numpy()
         if torch.is_tensor(lbl):
             lbl = lbl.detach().cpu().numpy()
 
+        data_dict = {"coord": xyz, "color": col, "normal": norm, "segment": lbl}
+        if instance is not None:
+            data_dict["instance"] = instance
+        if self.train_transform is not None:
+            data_dict = self.train_transform(data_dict)
         if self.train_geom_transform is not None:
-            data_dict = {"coord": xyz, "normal": norm}
             data_dict = self.train_geom_transform(data_dict)
-            xyz = data_dict["coord"]
-            norm = data_dict["normal"]
+
+        xyz = data_dict["coord"]
+        col = data_dict["color"]
+        norm = data_dict["normal"]
+        lbl = data_dict["segment"]
+        instance = data_dict.get("instance", None)
 
         xyz = torch.from_numpy(xyz).float()
         col = torch.from_numpy(col).float()
         norm = torch.from_numpy(norm).float()
         lbl = torch.from_numpy(lbl).long()
+        instance = torch.from_numpy(instance).long() if instance is not None else None
         xyz = xyz - xyz.min(dim=0).values
 
         # here grid size is assumed 0.02, so estimated downsampling ratio is ~1.5 (2.5 / 1.5 = 1.66) 
@@ -246,6 +291,7 @@ class ScanNetV2(Dataset):
         rgb = col.clone()
         lbl = lbl[indices]
         norm = norm[indices]
+        instance = instance[indices] if instance is not None else None
 
         if self.train_color_transform is not None:
             data_dict = {"color": col.numpy()}
@@ -274,6 +320,8 @@ class ScanNetV2(Dataset):
         cam_helper.cam_points.__update_attr__('f', feature)
         cam_helper.cam_points.__update_attr__('y', lbl)
         cam_helper.cam_points.__update_attr__('rgb', rgb)
+        if instance is not None:
+            cam_helper.cam_points.__update_attr__('instance', instance)
         return cam_helper.cam_points
 
     def get_test_item(self, idx):
@@ -285,7 +333,7 @@ class ScanNetV2(Dataset):
         aug %= augs
 
         idx //= self.loop
-        xyz, col, norm, lbl = self.datas[idx]
+        xyz, col, norm, instance, lbl = self._unpack_scene(self.datas[idx])
 
         if isinstance(xyz, np.ndarray):
             xyz = torch.from_numpy(xyz).float()
@@ -299,6 +347,11 @@ class ScanNetV2(Dataset):
             norm = torch.from_numpy(norm).float()
         else:
             norm = norm.float()
+        if instance is not None:
+            if isinstance(instance, np.ndarray):
+                instance = torch.from_numpy(instance).long()
+            else:
+                instance = instance.long()
         if isinstance(lbl, np.ndarray):
             lbl = torch.from_numpy(lbl).long()
         else:
@@ -311,6 +364,7 @@ class ScanNetV2(Dataset):
         col = col[indices].float()
         rgb = col.clone()
         norm = norm[indices]
+        instance = instance[indices] if instance is not None else None
 
         col.mul_(1 / 250.)
 
@@ -333,6 +387,8 @@ class ScanNetV2(Dataset):
         cam_helper.cam_points.__update_attr__('f', feature)
         cam_helper.cam_points.__update_attr__('y', lbl)
         cam_helper.cam_points.__update_attr__('rgb', rgb)
+        if instance is not None:
+            cam_helper.cam_points.__update_attr__('instance', instance)
         return cam_helper.cam_points
 
 

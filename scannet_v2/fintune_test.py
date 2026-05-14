@@ -245,7 +245,10 @@ def main(cfg):
             grid_size=cfg.model_cfg.train_cfg.grid_size,
             alpha=cfg.model_cfg.train_cfg.alpha,
             batch_size=cfg.batch_size,
-            cam_opts=cfg.model_cfg.train_cfg.cam_opts
+            cam_opts=cfg.model_cfg.train_cfg.cam_opts,
+            train_transform=getattr(cfg.model_cfg.train_cfg, 'train_transform', None),
+            train_geom_transform=getattr(cfg.model_cfg.train_cfg, 'train_geom_transform', None),
+            train_color_transform=getattr(cfg.model_cfg.train_cfg, 'train_color_transform', None)
         ),
         batch_size=cfg.batch_size,
         collate_fn=scannetv2_collate_fn,
