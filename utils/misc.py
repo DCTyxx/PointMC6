@@ -14,6 +14,12 @@ from typing import Tuple, List
 from collections import OrderedDict
 
 
+
+def backup_checkpoint(cfg, dst_name=None):
+    from utils.tools import backup_checkpoint as _backup_checkpoint
+    return _backup_checkpoint(cfg, dst_name=dst_name)
+
+
 class ObjDict(dict):
     """
     Makes a dictionary behave like an object, with attribute-style access.

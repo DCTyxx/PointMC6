@@ -25,7 +25,7 @@ from s3dis_GRPO.GRPO_dataset import S3DIS, s3dis_test_collate_fn
 from utils.config import EasyConfig
 from utils.logger import setup_logger_dist, format_dict, format_list
 from utils.metrics import Timer, AverageMeter, Metric2
-from utils.misc import load_state, set_random_seed, cal_model_params, cal_model_flops
+from utils.misc import load_state, set_random_seed, cal_model_params, cal_model_flops, backup_checkpoint
 from utils.tools import backup_project
 from utils.visual_utils import write_obj
 
@@ -46,6 +46,7 @@ def prepare_exp(cfg):
     os.makedirs(cfg.exp_dir, exist_ok=True)
     os.makedirs(cfg.vis_root, exist_ok=True)
     setup_logger_dist(cfg.log_path, 0, name=cfg.exp_name)
+    backup_checkpoint(cfg)
     logfile = open(cfg.log_path, "a", 1)
     sys.stdout = logfile
     backup_project(cfg.exp_dir, folders_to_save=['backbone', 's3dis'])

@@ -20,7 +20,7 @@ from shapenetpart.dataset import ShapeNetPartNormalTest, shapenetpart_collate_fn
 from utils.config import EasyConfig
 from utils.logger import setup_logger_dist, format_dict, format_list
 from utils.metrics import Timer, AverageMeter
-from utils.misc import set_random_seed, resume_state, cal_model_params, cal_model_flops
+from utils.misc import set_random_seed, resume_state, cal_model_params, cal_model_flops, backup_checkpoint
 
 
 def prepare_exp(cfg):
@@ -32,6 +32,7 @@ def prepare_exp(cfg):
 
     os.makedirs(cfg.exp_dir, exist_ok=True)
     setup_logger_dist(cfg.log_path, 0, name=cfg.exp_name)
+    backup_checkpoint(cfg)
     logfile = open(cfg.log_path, "a", 1)
     sys.stdout = logfile
 

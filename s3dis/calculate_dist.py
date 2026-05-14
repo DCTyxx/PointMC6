@@ -20,7 +20,7 @@ from s3dis.dataset_base import S3DIS, s3dis_collate_fn
 from utils.config import EasyConfig
 from utils.logger import setup_logger_dist, format_dict, format_list
 from utils.metrics import Timer, AverageMeter, Metric2
-from utils.misc import set_random_seed, cal_model_flops, load_state, cal_model_params
+from utils.misc import set_random_seed, cal_model_flops, load_state, cal_model_params, backup_checkpoint
 from utils.visual_utils import write_obj, write_curv
 
 def fast_hist_with_ignore(pred, target, num_classes: int, ignore_index=None):
@@ -92,6 +92,7 @@ def prepare_exp(cfg):
     os.makedirs(cfg.exp_dir, exist_ok=True)
     os.makedirs(cfg.vis_root, exist_ok=True)
     setup_logger_dist(cfg.log_path, 0, name=cfg.exp_name)
+    backup_checkpoint(cfg)
     logfile = open(cfg.log_path, "a", 1)
     sys.stdout = logfile
 
