@@ -14,7 +14,7 @@ from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 
-from backbone.model_info import ClsHead, PointMC
+from backbone.model_cSSM import ClsHead, PointMC
 from modelnet40.configs import model_configs
 from modelnet40.dataset import ModelNet40, modelnet40_collate_fn
 from utils.config import EasyConfig
