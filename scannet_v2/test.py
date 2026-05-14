@@ -19,7 +19,7 @@ from scannet_v2.configs import model_configs
 from scannet_v2.dataset import ScanNetV2, scannetv2_collate_fn
 from utils.config import EasyConfig
 from utils.logger import setup_logger_dist, format_dict, format_list
-from utils.metrics import Timer, AverageMeter, Metric
+from utils.metrics import Timer, AverageMeter, Metric2
 from utils.misc import set_random_seed, resume_state, cal_model_params, cal_model_flops
 from utils.visual_utils import write_obj
 
@@ -152,7 +152,7 @@ def main(cfg):
     writer = SummaryWriter(log_dir=cfg.exp_dir)
     timer = Timer(dec=1)
     timer_meter = AverageMeter()
-    m = Metric(cfg.num_classes)
+    m = Metric2(cfg.num_classes)
     steps_per_epoch = len(test_loader)
 
     warmup(cfg, model, test_loader)
@@ -184,6 +184,8 @@ def main(cfg):
     acc, macc, miou, iou = m.calc()
     test_info = {
         'miou': miou,
+        'miou_gt': miou,
+        'miou_union': getattr(miou, 'miou_union', miou),
         'macc': macc,
         'oa': acc,
         'time_cost_avg': f"{timer_meter.avg:.8f}s",

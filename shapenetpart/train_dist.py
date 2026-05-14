@@ -27,7 +27,7 @@ from shapenetpart.dataset import ShapeNetPartNormal, shapenetpart_collate_fn, ge
 
 from utils.config import EasyConfig
 from utils.logger import setup_logger_dist, format_dict, format_list
-from utils.metrics import Timer, Metric, AverageMeter
+from utils.metrics import Timer, Metric2, AverageMeter
 from utils.misc import set_random_seed, save_state, resume_state, cal_model_params, load_state_finetune
 
 from backbone.modules import GPM_Dist, GlobalPerceptionModule 

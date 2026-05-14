@@ -21,7 +21,7 @@ from scanobjectnn_GRPO.configs import model_configs
 from scanobjectnn_GRPO.dataset import ScanObjectNN, scanobjectnn_collate_fn
 from utils.config import EasyConfig
 from utils.logger import setup_logger_dist, format_dict
-from utils.metrics import Timer, Metric, AverageMeter
+from utils.metrics import Timer, Metric2, AverageMeter
 from utils.misc import set_random_seed, load_state, save_state, cal_model_params
 from utils.tools import backup_project
 
@@ -123,7 +123,7 @@ def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, schedul
         model.old_model.eval()
 
     pbar = tqdm(enumerate(train_loader), total=len(train_loader), desc='Train')
-    m = Metric(cfg.num_classes)
+    m = Metric2(cfg.num_classes)
     loss_meter = AverageMeter()
     diff_meter = AverageMeter()
     skipped_steps = 0
@@ -197,7 +197,7 @@ def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, schedul
 def validate(cfg, model, val_loader, epoch):
     model.eval()
     pbar = tqdm(enumerate(val_loader), total=len(val_loader), desc='Val')
-    m = Metric(cfg.num_classes)
+    m = Metric2(cfg.num_classes)
     loss_meter = AverageMeter()
 
     for idx, cam_points in pbar:

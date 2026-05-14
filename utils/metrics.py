@@ -30,6 +30,14 @@ class Timer:
         return desc
 
 
+class MetricValue(float):
+    def __new__(cls, value, **attrs):
+        obj = float.__new__(cls, value)
+        for key, val in attrs.items():
+            setattr(obj, key, val)
+        return obj
+
+
 class AverageMeter(object):
     """Computes and stores the average and current value"""
     def __init__(self):
@@ -48,118 +56,6 @@ class AverageMeter(object):
         self.sum += val * n
         self.count += n
         self.avg = self.sum / self.count
-
-
-class Metric():
-    def __init__(self, num_classes=13, device='cuda', ignore_index=None):
-        self.n = num_classes
-        self.label = torch.arange(num_classes, dtype=torch.int64, device=device).unsqueeze(1)
-        self.device = device
-        self.ignore_index = ignore_index
-        self.reset()
-
-    def reset(self):
-        # pred == label == i for i in 0...num_classes
-        self.intersection = torch.zeros((self.n,), dtype=torch.int64, device=self.device)
-        # pred == i or label == i
-        self.union = torch.zeros((self.n,), dtype=torch.int64, device=self.device)
-        # label == i
-        self.count = torch.zeros((self.n,), dtype=torch.int64, device=self.device)
-        #
-        self.acc = 0.
-        self.macc = 0.
-        self.iou = [0.] * self.n
-        self.miou = 0.
-
-        self.ap = {}
-
-    @torch.no_grad()
-    def update(self, pred, label):
-        if pred.dim() > 1:
-            pred = pred.max(dim=1)[1]
-
-        if label.dim() > 1:
-            if label.shape[-1] == self.n:
-                label = label.max(dim=-1)[1]
-            else:
-                label = label.reshape(-1)
-
-        pred = pred.reshape(-1).to(self.device).long()
-        label = label.reshape(-1).to(self.device).long()
-        if pred.numel() != label.numel():
-            raise ValueError(f'pred and label must have the same number of elements, got {pred.numel()} and {label.numel()}')
-
-        valid = (label >= 0) & (label < self.n)
-        valid &= (pred >= 0) & (pred < self.n)
-        if self.ignore_index is not None:
-            valid &= (label != self.ignore_index)
-        if valid.sum() == 0:
-            self.tmp_c = torch.zeros((self.n,), dtype=torch.int64, device=self.device)
-            return
-
-        pred = pred[valid].unsqueeze(0) == self.label
-        label = label[valid].unsqueeze(0) == self.label
-        self.tmp_c = label.sum(dim=1)
-        self.count += self.tmp_c
-        self.intersection += (pred & label).sum(dim=1)
-        self.union += (pred | label).sum(dim=1)
-
-
-    def update_few_shot(self, intersection, union, count):
-        self.intersection += intersection
-        self.union += union
-        self.count += count
-
-    def update_ap(self, key, ap):
-        """计算每个类别的平均精度"""
-        if key not in self.ap:
-            self.ap[key] = [ap]
-        else:
-            self.ap[key].append(ap)
-
-    
-    
-    def calc_macc(self):
-        valid = self.count > 0
-        if valid.sum() == 0:
-            return torch.tensor(0., device=self.device)
-        acc = self.intersection.float()[valid] / self.count.float()[valid] * 100
-        return acc.mean()
-    
-    def calc_miou(self):
-        valid = self.union > 0
-        if valid.sum() == 0:
-            return torch.tensor(0., device=self.device)
-        iou = self.intersection.float()[valid] / self.union.float()[valid] * 100
-        return iou.mean()
-
-    def calc(self, digits=4):
-        total = self.count.sum()
-        if total == 0:
-            acc = torch.tensor(0., device=self.device)
-        else:
-            acc = self.intersection.sum().float() / total.float() * 100
-        self.acc = round(acc.item(), digits)
-        macc = self.calc_macc()
-        self.macc = round(macc.item(), digits)
-        
-        iou = torch.zeros((self.n,), dtype=torch.float32, device=self.device)
-        valid = self.union > 0
-        iou[valid] = self.intersection.float()[valid] / self.union.float()[valid] * 100
-        self.iou = [round(i.item(), digits) for i in iou]
-
-        miou = iou[valid].mean() if valid.sum() > 0 else torch.tensor(0., device=self.device)
-        self.miou = round(miou.item(), digits)
-
-        return acc, macc, miou, iou
-
-    def cal_ap(self):
-        """计算每个类别的平均精度"""
-        ap_dict = {}
-        for key in self.ap:
-            ap_dict[key] = sum(self.ap[key]) / len(self.ap[key])
-            
-        return ap_dict
 
 
 
@@ -188,15 +84,33 @@ class Metric2:
     @torch.no_grad()
     def update(self, pred: torch.Tensor, label: torch.Tensor):
         """
-        pred:  [N, C] (logits/probs)
-        label: [N]    (int64)
+        pred:  [N, C] (logits/probs) or [N] (class index)
+        label: [N]    (int64) or one-hot/[..., C]
         """
-        assert pred.dim() == 2 and label.dim() == 1, "pred:[N,C], label:[N]"
-        N, C = pred.shape
-        assert C == self.K and label.shape[0] == N, "形状或类别数不匹配"
+        if label.dim() > 1:
+            if label.shape[-1] == self.K:
+                label = label.reshape(-1, self.K).argmax(dim=1)
+            else:
+                label = label.reshape(-1)
+        else:
+            label = label.reshape(-1)
 
-        # 预测类别
-        pred_cls = pred.argmax(dim=1)  # [N]
+        if pred.dim() > 1 and pred.shape[-1] == self.K:
+            pred_cls = pred.reshape(-1, self.K).argmax(dim=1)
+        elif pred.dim() > 1 and pred.shape[1] == self.K and pred.numel() // self.K == label.numel():
+            pred_cls = pred.movedim(1, -1).reshape(-1, self.K).argmax(dim=1)
+        elif pred.numel() == label.numel():
+            pred_cls = pred.reshape(-1).long()
+        else:
+            raise ValueError("形状或类别数不匹配")
+
+        label = label.to(self.device).long()
+        pred_cls = pred_cls.to(self.device).long()
+        if pred_cls.numel() != label.numel():
+            raise ValueError(
+                f'pred and label must have the same number of elements, '
+                f'got {pred_cls.numel()} and {label.numel()}'
+            )
 
         # 有效点掩码：排除 ignore_index
         valid = torch.ones_like(label, dtype=torch.bool)
@@ -210,7 +124,7 @@ class Metric2:
             return
 
         # 越界保护（历史脏标、映射错误时仍安全）
-        in_range = (gt >= 0) & (gt < self.K)
+        in_range = (gt >= 0) & (gt < self.K) & (pr >= 0) & (pr < self.K)
         gt = gt[in_range]
         pr = pr[in_range]
         if gt.numel() == 0:
@@ -233,6 +147,47 @@ class Metric2:
         binc = torch.bincount(idx, minlength=self.K * self.K)
         self.confmat += binc.view(self.K, self.K)
 
+    @property
+    def intersection(self):
+        return self.confmat.diag()
+
+    @property
+    def count(self):
+        return self.confmat.sum(dim=1)
+
+    @property
+    def union(self):
+        tp = self.confmat.diag()
+        pos = self.confmat.sum(dim=1)
+        pred = self.confmat.sum(dim=0)
+        return pos + pred - tp
+
+    def calc_macc(self):
+        result = self.compute(digits=6)
+        return torch.tensor(result["macc"], dtype=torch.float32, device=self.device)
+
+    def calc_miou(self):
+        result = self.compute(digits=6)
+        return torch.tensor(result["miou_gt"], dtype=torch.float32, device=self.device)
+
+    def calc_miou_union(self):
+        result = self.compute(digits=6)
+        return torch.tensor(result["miou_union"], dtype=torch.float32, device=self.device)
+
+    def calc(self, digits=4):
+        result = self.compute(digits=digits)
+        acc = torch.tensor(result["acc"], dtype=torch.float32, device=self.device)
+        macc = torch.tensor(result["macc"], dtype=torch.float32, device=self.device)
+        miou = result["miou"]
+        iou = torch.tensor(result["per_class_iou"], dtype=torch.float32, device=self.device)
+        self.acc = result["acc"]
+        self.macc = result["macc"]
+        self.miou = result["miou"]
+        self.miou_gt = result["miou_gt"]
+        self.miou_union = result["miou_union"]
+        self.iou = result["per_class_iou"]
+        return acc, macc, miou, iou
+
     @torch.no_grad()
     def compute(self, digits: int = 4):
         """
@@ -253,13 +208,15 @@ class Metric2:
         # per-class IoU = TP / (TP+FP+FN)
         denom = pos + pred - tp
         per_iou = torch.zeros(self.K, device=conf.device)
-        iou_valid = denom > 0                  # GT或Pred任一出现的类
-        per_iou[iou_valid] = tp[iou_valid] / denom[iou_valid] * 100.0
+        iou_valid_gt = pos > 0                 # benchmark常用：仅GT出现的类
+        iou_valid_union = denom > 0            # 更严格：GT或Pred任一出现的类
+        per_iou[iou_valid_union] = tp[iou_valid_union] / denom[iou_valid_union] * 100.0
 
         # 平均：仅在有效类上取均值，避免 NaN
         acc_overall = (tp.sum() / pos.sum() * 100.0) if pos.sum() > 0 else torch.tensor(0., device=conf.device)
         macc = per_acc[acc_valid].mean() if acc_valid.any() else torch.tensor(0., device=conf.device)
-        miou = per_iou[iou_valid].mean() if iou_valid.any() else torch.tensor(0., device=conf.device)
+        miou_gt = per_iou[iou_valid_gt].mean() if iou_valid_gt.any() else torch.tensor(0., device=conf.device)
+        miou_union = per_iou[iou_valid_union].mean() if iou_valid_union.any() else torch.tensor(0., device=conf.device)
 
         # 报告“出现/未出现”的类（Python 列表，便于日志/打印）
         present_gt_idx = torch.nonzero(self.present_gt, as_tuple=False).squeeze(1).tolist()
@@ -268,10 +225,20 @@ class Metric2:
         absent_gt_idx = torch.nonzero(~self.present_gt, as_tuple=False).squeeze(1).tolist()
         absent_pred_idx = torch.nonzero(~self.present_pred, as_tuple=False).squeeze(1).tolist()
 
+        miou_gt_value = round(float(miou_gt), digits)
+        miou_union_value = round(float(miou_union), digits)
+        miou_value = MetricValue(
+            miou_gt_value,
+            miou_gt=miou_gt_value,
+            miou_union=miou_union_value,
+        )
+
         return {
             "acc":  round(float(acc_overall), digits),
             "macc": round(float(macc), digits),
-            "miou": round(float(miou), digits),
+            "miou": miou_value,
+            "miou_gt": miou_value,
+            "miou_union": miou_union_value,
             "per_class_acc": [round(v.item(), digits) for v in per_acc],
             "per_class_iou": [round(v.item(), digits) for v in per_iou],
             "present_gt": present_gt_idx,       # 本场景/批次中 GT 出现过的类
@@ -282,7 +249,7 @@ class Metric2:
         }
 
     @torch.no_grad()
-    def merge(self, other: "Metric"):
+    def merge(self, other: "Metric2"):
         """分布式/多进程聚合"""
         assert self.K == other.K
         self.confmat += other.confmat.to(self.confmat.device)

@@ -19,7 +19,7 @@ from scanobjectnn.configs import model_configs
 from scanobjectnn.dataset import ScanObjectNN, scanobjectnn_collate_fn
 from utils.config import EasyConfig
 from utils.logger import setup_logger_dist, format_dict
-from utils.metrics import Timer, Metric, AverageMeter
+from utils.metrics import Timer, Metric2, AverageMeter
 from utils.misc import set_random_seed, load_state, save_state, resume_state, cal_model_params
 from utils.tools import backup_project
 
@@ -59,7 +59,7 @@ def collect_mci_gate_means(model):
 def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, scheduler_steps):
     model.train()
     pbar = tqdm(enumerate(train_loader), total=train_loader.__len__(), desc='Train')
-    m = Metric(cfg.num_classes)
+    m = Metric2(cfg.num_classes)
     loss_meter = AverageMeter()
     diff_meter = AverageMeter()
     steps_per_epoch = len(train_loader)
@@ -104,7 +104,7 @@ def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, schedul
 def validate(cfg, model, val_loader, epoch):
     model.eval()
     pbar = tqdm(enumerate(val_loader), total=val_loader.__len__(), desc='Val')
-    m = Metric(cfg.num_classes)
+    m = Metric2(cfg.num_classes)
     loss_meter = AverageMeter()
     for idx, cam_points in pbar:
         cam_points.to_cuda(non_blocking=True)

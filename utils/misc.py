@@ -756,14 +756,14 @@ def create_custom_metric_calculator(metric_class):
 
 def create_s3dis_metric_calculator():
     def s3dis_metric_calculator(predictions, targets, num_classes):
-        from utils.metrics import Metric
+        from utils.metrics import Metric2
         
         if hasattr(predictions, 'cpu'):
             predictions = predictions.cpu()
         if hasattr(targets, 'cpu'):
             targets = targets.cpu()
         
-        metric = Metric(num_classes, device='cpu')
+        metric = Metric2(num_classes, device='cpu')
         
         batch_size = 8192  
         for i in range(0, len(predictions), batch_size):

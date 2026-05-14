@@ -19,7 +19,7 @@ from s3dis.configs import model_configs
 from s3dis.dataset_base import S3DIS, s3dis_test_collate_fn
 from utils.config import EasyConfig
 from utils.logger import setup_logger_dist, format_dict, format_list
-from utils.metrics import Timer, AverageMeter, Metric
+from utils.metrics import Timer, AverageMeter, Metric2
 from utils.misc import set_random_seed, cal_model_params, cal_model_flops, load_state
 from utils.visual_utils import write_obj
 
@@ -152,7 +152,7 @@ def main(cfg):
     writer = SummaryWriter(log_dir=cfg.exp_dir)
     timer = Timer(dec=1)
     timer_meter = AverageMeter()
-    m = Metric(cfg.num_classes)
+    m = Metric2(cfg.num_classes)
     steps_per_epoch = len(test_loader)
 
     # 累加预测的变量
@@ -227,7 +227,7 @@ def main(cfg):
 
         logging.info(f'[{idx}/{steps_per_epoch}] '
                      + f'mACC: {acc.mean():.4f}, '
-                     + f'mIoU: {iou.mean():.4f}')
+                     + f'mIoU_gt: {miou:.4f} mIoU_union: {miou.miou_union:.4f}')
     
 
     logging.info(f'Finish testing {cfg.exp_name} on area {cfg.test_area}.')
@@ -236,6 +236,8 @@ def main(cfg):
     acc, macc, miou, iou = m.calc()
     test_info = {
         'miou': miou,
+        'miou_gt': miou,
+        'miou_union': getattr(miou, 'miou_union', miou),
         'macc': macc,
         'oa': acc,
         'time_cost_avg': f"{timer_meter.avg:.8f}s",

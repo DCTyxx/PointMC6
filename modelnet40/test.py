@@ -19,7 +19,7 @@ from modelnet40.configs import model_configs
 from modelnet40.dataset import ModelNet40, modelnet40_collate_fn
 from utils.config import EasyConfig
 from utils.logger import setup_logger_dist, format_dict
-from utils.metrics import Timer, AverageMeter, Metric
+from utils.metrics import Timer, AverageMeter, Metric2
 from utils.misc import set_random_seed, resume_state, cal_model_params, cal_model_flops
 
 
@@ -125,7 +125,7 @@ def main(cfg):
     writer = SummaryWriter(log_dir=cfg.exp_dir)
     timer = Timer(dec=1)
     timer_meter = AverageMeter()
-    m = Metric(cfg.num_classes)
+    m = Metric2(cfg.num_classes)
     steps_per_epoch = len(test_loader)
 
     warmup(cfg, model, test_loader)

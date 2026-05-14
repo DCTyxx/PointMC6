@@ -18,7 +18,7 @@ from scanobjectnn.configs import model_configs
 from scanobjectnn.dataset import ScanObjectNN, scanobjectnn_collate_fn
 from utils.config import EasyConfig
 from utils.logger import setup_logger_dist, format_dict
-from utils.metrics import Timer, AverageMeter, Metric
+from utils.metrics import Timer, AverageMeter, Metric2
 from utils.misc import set_random_seed, cal_model_params, cal_model_flops,load_state
 
 
@@ -150,7 +150,7 @@ def main(cfg):
     writer = SummaryWriter(log_dir=cfg.exp_dir)
     timer = Timer(dec=1)
     timer_meter = AverageMeter()
-    m = Metric(cfg.num_classes)
+    m = Metric2(cfg.num_classes)
     steps_per_epoch = len(test_loader)
 
     pbar = tqdm(enumerate(test_loader), total=test_loader.__len__(), desc='Testing')

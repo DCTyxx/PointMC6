@@ -29,7 +29,7 @@ from scannet_v2.dataset import ScanNetV2, scannetv2_collate_fn
 
 from utils.config import EasyConfig
 from utils.logger import setup_logger_dist, format_dict, format_list
-from utils.metrics import Timer, Metric, AverageMeter
+from utils.metrics import Timer, Metric2, AverageMeter
 from utils.misc import set_random_seed, save_state, resume_state, cal_model_params, load_state_finetune
 
 from backbone.modules import GPM_Dist, GlobalPerceptionModule_gated_daltanet 
@@ -132,7 +132,7 @@ def ema_update_block_(teacher_block, student_block, decay=0.999, strict_shape=Tr
 def train(cfg, model, train_loader, optimizer, scheduler, epoch, scheduler_steps):
     model.train()
     pbar = tqdm(enumerate(train_loader), total=train_loader.__len__(), desc='Train')
-    m = Metric(cfg.num_classes)
+    m = Metric2(cfg.num_classes)
     loss_meter = AverageMeter()
     diff_meter = AverageMeter()
     steps_per_epoch = len(train_loader)

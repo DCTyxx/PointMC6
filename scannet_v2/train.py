@@ -33,7 +33,7 @@ from scannet_v2.configs import model_configs
 from scannet_v2.dataset2 import ScanNetV2, scannetv2_collate_fn
 from utils.config import EasyConfig
 from utils.logger import setup_logger_dist, format_dict, format_list
-from utils.metrics import Timer, Metric, AverageMeter
+from utils.metrics import Timer, Metric2, AverageMeter
 from utils.misc import set_random_seed, load_state, save_state, resume_state, cal_model_params
 
 
@@ -52,8 +52,16 @@ def unwrap_model(model):
 def sync_metric_and_meters(cfg, metric, *meters):
     if not is_distributed(cfg):
         return
-    for tensor in (metric.intersection, metric.union, metric.count):
-        dist.all_reduce(tensor, op=dist.ReduceOp.SUM)
+    dist.all_reduce(metric.confmat, op=dist.ReduceOp.SUM)
+    present_gt = metric.present_gt.to(torch.int64)
+    present_pred = metric.present_pred.to(torch.int64)
+    dist.all_reduce(present_gt, op=dist.ReduceOp.MAX)
+    dist.all_reduce(present_pred, op=dist.ReduceOp.MAX)
+    metric.present_gt = present_gt.bool()
+    metric.present_pred = present_pred.bool()
+    total_valid = torch.tensor(metric.total_valid, dtype=torch.int64, device=cfg.torch_device)
+    dist.all_reduce(total_valid, op=dist.ReduceOp.SUM)
+    metric.total_valid = int(total_valid.item())
     for meter in meters:
         packed = torch.tensor([meter.sum, meter.count], dtype=torch.float64, device=cfg.torch_device)
         dist.all_reduce(packed, op=dist.ReduceOp.SUM)
@@ -105,7 +113,7 @@ def warmup(cfg, model: nn.Module, warmup_loader):
 def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, scheduler_steps):
     model.train()
     pbar = tqdm(enumerate(train_loader), total=train_loader.__len__(), desc='Train', disable=not is_main_process(cfg))
-    m = Metric(cfg.num_classes)
+    m = Metric2(cfg.num_classes)
     loss_meter = AverageMeter()
     diff_meter = AverageMeter()
     steps_per_epoch = len(train_loader)
@@ -151,7 +159,7 @@ def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, schedul
 def validate(cfg, model, val_loader, epoch):
     model.eval()
     pbar = tqdm(enumerate(val_loader), total=val_loader.__len__(), desc='Val', disable=not is_main_process(cfg))
-    m = Metric(cfg.num_classes)
+    m = Metric2(cfg.num_classes)
     loss_meter = AverageMeter()
     for idx, cam_points in pbar:
         cam_points.to_cuda(device=cfg.torch_device, non_blocking=True)
@@ -327,7 +335,7 @@ def main(cfg):
         if is_main_process(cfg):
             logging.info(
             f'@E{epoch} train:    '
-            + f'miou={train_miou:.4f} macc={train_macc:.4f} oa={train_accs:.4f} loss={train_loss:.4f} '
+            + f'miou_gt={train_miou:.4f} miou_union={train_miou.miou_union:.4f} macc={train_macc:.4f} oa={train_accs:.4f} loss={train_loss:.4f} '
             + f'diff={train_diff:.4f} lr={lr:.6f}')
 
         is_best = False
@@ -338,19 +346,21 @@ def main(cfg):
                 )
             if is_main_process(cfg):
                 logging.info(f'@E{epoch} val:      '
-                             + f'miou={val_miou:.4f} macc={val_macc:.4f} oa={val_accs:.4f} loss={val_loss:.4f}')
+                             + f'miou_gt={val_miou:.4f} miou_union={val_miou.miou_union:.4f} macc={val_macc:.4f} oa={val_accs:.4f} loss={val_loss:.4f}')
             if val_miou > best_miou:
                 if is_main_process(cfg):
-                    logging.info(f'@E{epoch} new best: miou {best_miou:.4f} => {val_miou:.4f}')
+                    logging.info(f'@E{epoch} new best: miou_gt {best_miou:.4f} => {val_miou:.4f} miou_union={val_miou.miou_union:.4f}')
                 is_best = True
                 best_miou = val_miou
                 macc_when_best = val_macc
             else:
                 if is_main_process(cfg):
-                    logging.info(f'@E{epoch} cur best: miou {best_miou:.4f}')
+                    logging.info(f'@E{epoch} cur best: miou_gt {best_miou:.4f}')
         if is_best and is_main_process(cfg):
             train_info = {
                 'miou': train_miou,
+                'miou_gt': train_miou,
+                'miou_union': getattr(train_miou, 'miou_union', train_miou),
                 'macc': train_macc,
                 'oa': train_accs,
                 'loss': train_loss,
@@ -361,6 +371,8 @@ def main(cfg):
             }
             val_info = {
                 'miou': val_miou,
+                'miou_gt': val_miou,
+                'miou_union': getattr(val_miou, 'miou_union', val_miou),
                 'macc': val_macc,
                 'oa': val_accs,
                 'loss': val_loss,
@@ -378,13 +390,16 @@ def main(cfg):
                        best_epoch=best_epoch, last_epoch=epoch, best_miou=best_miou)
         if writer is not None and (epoch % cfg.val_freq == 0 or epoch >= cfg.epochs):
             writer.add_scalar('best_miou', best_miou, epoch)
+            writer.add_scalar('best_miou_union', getattr(best_miou, 'miou_union', best_miou), epoch)
             writer.add_scalar('val_miou', val_miou, epoch)
+            writer.add_scalar('val_miou_union', getattr(val_miou, 'miou_union', val_miou), epoch)
             writer.add_scalar('macc_when_best', macc_when_best, epoch)
             writer.add_scalar('val_macc', val_macc, epoch)
             writer.add_scalar('val_loss', val_loss, epoch)
             writer.add_scalar('train_loss', train_loss, epoch)
             writer.add_scalar('train_diff', train_diff, epoch)
             writer.add_scalar('train_miou', train_miou, epoch)
+            writer.add_scalar('train_miou_union', getattr(train_miou, 'miou_union', train_miou), epoch)
             writer.add_scalar('train_macc', train_macc, epoch)
             writer.add_scalar('lr', lr, epoch)
             writer.add_scalar('time_cost_avg', timer_meter.avg, epoch)

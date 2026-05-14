@@ -272,11 +272,11 @@ def main(cfg):
         acc=res["acc"]
         macc=res["macc"]
         miou=res["miou"]
-        # logging.info(f'mIoU: {miou:.4f}')
+        # logging.info(f'mIoU_gt: {miou:.4f} mIoU_union: {miou.miou_union:.4f}')
 
 
         # pbar.set_description(f"Testing [{idx}/{steps_per_epoch}] "
-        #                      + f"mIoU {miou:.4f}")
+        #                      + f"mIoU_gt {miou:.4f} mIoU_union {miou.miou_union:.4f}")
         
         if writer is not None and idx % cfg.metric_freq == 0:
             writer.add_scalar('time_cost_avg', timer_meter.avg, idx)
@@ -310,11 +310,10 @@ def main(cfg):
         pred = pred.max(dim=1)[1].unsqueeze(0)
 
 
-        iou_c, miou = compute_miou(pred[0], target, num_classes=13, ignore_index=-1)
-
-
+        res = metric.compute()
+        miou = res["miou"]
         logging.info(f'[{idx}/{steps_per_epoch}]'
-                     + f'mIoU: {miou:.4f}')
+                     + f'mIoU_gt: {miou:.4f} mIoU_union: {miou.miou_union:.4f}')
     
 
     logging.info(f'Finish testing {cfg.exp_name} on area {cfg.test_area}.')
@@ -329,6 +328,8 @@ def main(cfg):
 
     test_info = {
         'miou': miou,
+        'miou_gt': miou,
+        'miou_union': getattr(miou, 'miou_union', miou),
         'macc': macc,
         'oa': acc,
         'time_cost_avg': f"{timer_meter.avg:.8f}s",
