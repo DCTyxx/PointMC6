@@ -1,15 +1,13 @@
 import __init__
 
-from pathlib import Path
-
 import h5py
 import torch
 import numpy as np
 from torch.utils.data import Dataset
-
+from pathlib import Path
+from backbone.data_augmentation import Compose
 from backbone.camera import CameraOptions, CameraHelper, make_cam_points, merge_cam_points
 
-from backbone.data_augmentation import Compose
 
 class ModelNet40(Dataset):
     def __init__(self,
