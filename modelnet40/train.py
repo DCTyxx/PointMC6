@@ -288,7 +288,7 @@ if __name__ == '__main__':
                         choices=['s', 's_RFF'])  # s for cycle camera, s_RFF for RFF camera
 
     # for dataset
-    parser.add_argument('--dataset', type=str, required=False, default='/mnt/data/1/xxyu/pointcloud/modelnet40_ply_hdf5_2048/')
+    parser.add_argument('--dataset', type=str, required=False, default='data/modelnet40')
     parser.add_argument('--batch_size', type=int, required=False, default=32)
     parser.add_argument('--num_workers', type=int, required=False, default=16)
 
