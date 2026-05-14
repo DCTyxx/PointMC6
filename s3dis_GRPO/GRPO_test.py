@@ -198,7 +198,7 @@ def main(cfg):
             cnt = 0
             current_full_lbl = None
 
-        pbar.set_description(f"Testing [{idx}/{steps_per_epoch}] mACC {m.calc_macc():.4f}")
+        pbar.set_description(f"Testing [{idx}/{steps_per_epoch}] mIoU {m.calc_miou():.4f} mACC {m.calc_macc():.4f}")
         
         if writer is not None and idx % cfg.metric_freq == 0:
             writer.add_scalar('time_cost_avg', timer_meter.avg, idx)

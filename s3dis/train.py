@@ -111,6 +111,7 @@ def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, schedul
         loss_meter.update(task_loss)
         diff_meter.update(diff)
         pbar.set_description(f"Train Epoch [{epoch}/{cfg.epochs}] "
+                             + f"mIoU {m.calc_miou():.4f} "
                              + f"Loss {loss_meter.avg:.4f} "
                              + f"Diff {diff_meter.avg:.4f} "
                              + f"mACC {m.calc_macc():.4f}")
@@ -153,6 +154,7 @@ def validate(cfg, model, val_loader, epoch):
 
         loss_meter.update(loss)
         pbar.set_description(f"Val Epoch [{epoch}/{cfg.epochs}] "
+                             + f"mIoU {m.calc_miou():.4f} "
                              + f"Loss {loss_meter.avg:.4f} "
                              + f"mACC {m.calc_macc():.4f}")
         

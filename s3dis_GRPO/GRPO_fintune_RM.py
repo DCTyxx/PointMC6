@@ -136,7 +136,8 @@ def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, schedul
         pbar.set_description(
             f"Train Epoch [{epoch}/{cfg.epochs}] "
             f"Loss {loss_meter.avg:.4f} "
-            f"mACC {m.calc_macc():.4f}"
+            f"mIoU {m.calc_miou():.4f} "
+                             + f"mACC {m.calc_macc():.4f}"
         )
 
     if skipped_steps > 0:
@@ -187,6 +188,7 @@ def validate(cfg, model, val_loader, epoch):
         loss_meter.update(loss)
         pbar.set_description(f"Val Epoch [{epoch}/{cfg.epochs}] "
                              + f"Loss {loss_meter.avg:.4f} "
+                             + f"mIoU {m.calc_miou():.4f} "
                              + f"mACC {m.calc_macc():.4f}")
         
 

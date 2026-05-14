@@ -174,6 +174,7 @@ def main(cfg):
         m.update(pred, target)
 
         pbar.set_description(f"Testing [{idx}/{steps_per_epoch}] "
+                             + f"mIoU {m.calc_miou():.4f} "
                              + f"mACC {m.calc_macc():.4f}")
         
         if writer is not None and idx % cfg.metric_freq == 0:

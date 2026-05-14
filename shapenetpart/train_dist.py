@@ -288,7 +288,9 @@ def validate(cfg, model, val_loader, epoch, **kwargs):
             cls_mious[gt_label] += ins_mious[shape_idx]
             cls_nums[gt_label] += 1
 
-        pbar.set_description(f"Val Epoch [{epoch}/{cfg.epochs}]")
+        running_ins_miou = torch.mean(torch.stack(ins_miou_list))
+        pbar.set_description(f"Val Epoch [{epoch}/{cfg.epochs}] "
+                             + f"ins_mIoU {running_ins_miou:.4f}")
     ins_mious_sum, count = torch.sum(torch.stack(ins_miou_list)), torch.tensor(len(ins_miou_list)).cuda()
     
     for cat_idx in range(16):
