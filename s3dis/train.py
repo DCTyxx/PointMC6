@@ -15,7 +15,7 @@ from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 
-from backbone.model import SegSemHead, PointMC
+from backbone.model_cSSM import SegSemHead, PointMC
 from s3dis.configs import model_configs
 from s3dis.dataset_base import S3DIS, s3dis_collate_fn, s3dis_test_collate_fn
 from utils.config import EasyConfig
@@ -370,7 +370,7 @@ if __name__ == '__main__':
                         choices=['s', 'l', 'c', 'l_RFF'])
 
     # for dataset
-    parser.add_argument('--dataset', type=str, required=False, default='/mnt/data/0/xxyu/data/s3dis')
+    parser.add_argument('--dataset', type=str, required=False, default='data/s3dis')
     parser.add_argument('--train_loop', type=int, required=False, default=30)
     parser.add_argument('--val_loop', type=int, required=False, default=1)
     parser.add_argument('--val_area', type=str, required=False, default='5')

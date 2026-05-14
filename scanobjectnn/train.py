@@ -297,11 +297,11 @@ if __name__ == '__main__':
     parser.add_argument('--mode', type=str, required=False, default='train', choices=['train', 'finetune', 'resume'])
     parser.add_argument('--ckpt', type=str, required=False, default='')
     parser.add_argument('--seed', type=int, required=False, default=np.random.randint(1, 10000))
-    parser.add_argument('--model_size', type=str, required=False, default='l',
+    parser.add_argument('--model_size', type=str, required=False, default='l_RFF',
                         choices=['l', 'l_RFF'])
 
     # for dataset
-    parser.add_argument('--dataset', type=str, required=False, default='/mnt/data/1/xxyu/pointcloud/ScanObjectNN/h5_files')
+    parser.add_argument('--dataset', type=str, required=False, default='data/scanobjectnn')
     parser.add_argument('--batch_size', type=int, required=False, default=32)
     parser.add_argument('--num_workers', type=int, required=False, default=16)
 
