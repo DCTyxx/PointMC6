@@ -21,8 +21,8 @@ from glob import glob
 
 from backbone.campoint.model_dist import SegSemHead, PointMC
 
-from scannet_v2_200.configs import model_configs
-from scannet_v2_200.dataset import ScanNetV2, scannetv2_collate_fn
+from scannetv2_200.configs import model_configs
+from scannetv2_200.dataset import ScanNetV2, scannetv2_collate_fn
 
 from utils.config import EasyConfig
 from utils.logger import setup_logger_dist, format_dict
@@ -162,65 +162,23 @@ def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, schedul
         if len(target.shape)==2:
             target = target.squeeze()
 
-        # 为所有的student层安装hook
-        taps = [StudentLayerTap(s) for (s, _) in layer_pairs]
-
         with autocast(enabled=cfg.use_amp):
             pred, diff = model(cam_points) # 只前向一次（student 路径）
-            # 收集student各层的 (f, cvf, offset) 及 s_out
-            student_ios = [tap.pop() for tap in taps]
-        
-        for tap in taps:
-            tap.remove()
-
-        # 过滤：有些层在本次前向未被触发（inp/s_out = None），或者 inp 不是 2/3 元组
-        pairs_ios = []
-        for (inp, s_out), (s_mod, t_mod) in zip(student_ios, layer_pairs):
-            if inp is None or s_out is None:
-                continue
-            if not isinstance(inp, (tuple, list)) or len(inp) < 2:
-                continue
-            pairs_ios.append(((inp, s_out), (s_mod, t_mod)))
-
-        distill_losses = []
-        for ((inp, s_out), (s_mod, t_mod)) in pairs_ios:
-            # 自适应解包：兼容 (f, cvf) 和 (f, cvf, offset)
-            if len(inp) >= 2:
-                f, cvf = inp[0], inp[1]
-            else:
-                # 理论上不会到这里，因为上面已过滤；防御性保底
-                continue
-
-            # teacher 层 forward 只需要 (f, cvf)，不需要 offset
-            with autocast( enabled=cfg.use_amp):
-                with no_grad_eval(t_mod):
-                    t_out = t_mod(f, cvf).detach()
-
-            distill_losses.append(F.mse_loss(s_out, t_out))
-
-        distill_loss = torch.stack(distill_losses).mean() if distill_losses else torch.tensor(0., device=pred.device)
-
 
         # ---- 总损失：原始 CE + diff 正则 + 多层蒸馏 ----
         with autocast( enabled=cfg.use_amp):
             ce = F.cross_entropy(pred, target, label_smoothing=cfg.ls, ignore_index=cfg.ignore_index)
-            loss = ce + diff * lam + cfg.distill_w * distill_loss
+            loss = ce + diff * lam 
 
 
         optimizer.zero_grad(set_to_none=True)
         if cfg.use_amp:
-            scaler.scale(loss + diff * lam).backward()
+            scaler.scale(loss).backward()
             scaler.step(optimizer)
             scaler.update()
         else:
-            loss = loss + diff * lam
             loss.backward()
             optimizer.step()
-
-        # （可选）EMA teacher：让各层 teacher 缓慢跟随 student
-        if cfg.ema_teacher:
-            for (s_mod, t_mod) in layer_pairs:
-                ema_update_block_(t_mod, s_mod, decay=cfg.ema_decay)
 
 
         metric.update(pred, target)
@@ -241,7 +199,7 @@ def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, schedul
             f"mACC {acc:.4f} "
             f"mIoU {miou:.4f} "
             f"OA {acc:.4f} "
-            f" | Dst {distill_loss.item():.4f}"
+
         )
     
 

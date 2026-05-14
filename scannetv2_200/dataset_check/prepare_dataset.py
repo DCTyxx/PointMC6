@@ -23,8 +23,8 @@ import pandas as pd
 import plyfile
 import torch
 
-from scannet_v2_200.dataset.dataset_sets import TRAIN_SCENES, VAL_SCENES
-from scannet_v2_200.dataset.scannet200_constants import VALID_CLASS_IDS_200
+from scannetv2_200.dataset.dataset_sets import TRAIN_SCENES, VAL_SCENES
+from scannetv2_200.dataset.scannet200_constants import VALID_CLASS_IDS_200
 
 CLOUD_FILE_PFIX = "_vh_clean_2"
 SEGMENTS_FILE_PFIX = ".0.010000.segs.json"

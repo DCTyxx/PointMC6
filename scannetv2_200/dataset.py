@@ -13,7 +13,7 @@ from pathlib import Path
 from torch.utils.data import Dataset
 
 from backbone.camera import CameraOptions, CameraHelper, make_cam_points, merge_cam_points
-from scannet_v2_200.dataset_check.scannet200_constants import CLASS_LABELS_200, SCANNET_COLOR_MAP_200
+from scannetv2_200.dataset_check.scannet200_constants import CLASS_LABELS_200, SCANNET_COLOR_MAP_200
 from utils.cutils import grid_subsampling, grid_subsampling_test
 from backbone.data_augmentation import Compose
 
@@ -208,7 +208,7 @@ class ScanNetV2_200(Dataset):
         norm = torch.from_numpy(norm).float()
         lbl = torch.from_numpy(lbl).long()
         xyz = xyz - xyz.min(dim=0).values
-        
+
         # here grid size is assumed 0.02, so estimated downsampling ratio is ~1.5 (2.5 / 1.5 = 1.66) 
         # 能否设定下限，使得点数不至于太少？，下采样的目的是稀疏化
         indices = grid_subsampling(xyz, 0.02, 2.5 / 1.5)

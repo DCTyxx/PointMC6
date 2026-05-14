@@ -13,68 +13,24 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from timm.scheduler.cosine_lr import CosineLRScheduler
-# from torch.amp import GradScaler, autocast
 from torch.cuda.amp import GradScaler, autocast
 from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 from glob import glob
 
-from backbone.model_info import SegSemHead, PointMC
+from backbone.campoint.model_dist import SegSemHead, PointMC
 
-from scannet_v2_200.configs import model_configs
-from scannet_v2_200.dataset import ScanNetV2, scannetv2_collate_fn
+from scannetv2_200.configs import model_configs
+from scannetv2_200.dataset import ScanNetV2, scannetv2_collate_fn
 
 from utils.config import EasyConfig
-from utils.logger import setup_logger_dist, format_dict, format_list
+from utils.logger import setup_logger_dist, format_dict
 from utils.metrics import Timer, Metric2, AverageMeter
+from utils.misc import set_random_seed, save_state, cal_model_params, load_state_finetune, resume_state, load_state
 
+from backbone.campoint.modules import GPM_Dist, GlobalPerceptionModule 
 
-
-from utils.misc import set_random_seed, save_state, resume_state, cal_model_params, load_state_finetune
-
-from backbone.modules import GPM_Dist, GlobalPerceptionModule 
-
-
-def build_opti_sche(model, cfg, steps_per_epoch):
-
-    # optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.decay)
-    scaler = GradScaler()
-    skip_list = ()
-    decay = []
-    no_decay = []
-    finetune_head = []
-    print('trainable parameters: ')
-    for name, param in model.module.named_parameters():
-        if not param.requires_grad:
-            continue  # frozen weights
-        print(name)
-        if 'post_proj' in name or 'head' in name:   
-            print("{} * LR: {}", cfg.lr * cfg.lr_mul, name)       
-            finetune_head.append(param)
-        elif len(param.shape) == 1 or name.endswith(".bias") or 'token' in name or name in skip_list:
-            no_decay.append(param)
-        else:
-            decay.append(param)
-
-    param_groups = [
-        {'params': finetune_head, 'lr': cfg.lr * cfg.lr_mul},
-        {'params': no_decay, 'weight_decay': 0., 'lr': cfg.lr},
-        {'params': decay, 'weight_decay': cfg.decay, 'lr': cfg.lr}
-    ]
-
-    logging.info('param_groups: %s', param_groups)
-
-    optimizer = torch.optim.AdamW(param_groups)
-
-    scheduler = CosineLRScheduler(optimizer,
-                                  t_initial=cfg.epochs * steps_per_epoch,
-                                  lr_min=cfg.lr / 10000,
-                                  cycle_decay=cfg.lr_decay,
-                                  warmup_t=cfg.warmup_epochs * steps_per_epoch,
-                                  warmup_lr_init=cfg.lr / 20)
-
-    return optimizer, scheduler, scaler
 
 def prepare_exp(cfg):
     exp_root = 'exp'
@@ -253,10 +209,11 @@ def train(cfg, model, train_loader, optimizer, scheduler, scaler, epoch, schedul
 
         optimizer.zero_grad(set_to_none=True)
         if cfg.use_amp:
-            scaler.scale(loss).backward()
+            scaler.scale(loss + diff * lam).backward()
             scaler.step(optimizer)
             scaler.update()
         else:
+            loss = loss + diff * lam
             loss.backward()
             optimizer.step()
 
@@ -300,7 +257,6 @@ def validate(cfg, model, val_loader, epoch):
     model.eval()
     pbar = tqdm(enumerate(val_loader), total=val_loader.__len__(), desc='Val')
     metric = Metric2(num_classes=200, device='cuda', ignore_index=-1)
-    
     loss_meter = AverageMeter()
     for idx, cam_points in pbar:
         cam_points.to_cuda(non_blocking=True)
@@ -312,7 +268,8 @@ def validate(cfg, model, val_loader, epoch):
         with autocast( enabled=cfg.use_amp):
             pred = model(cam_points)
             loss = F.cross_entropy(pred, target, label_smoothing=cfg.ls, ignore_index=cfg.ignore_index)
-        
+
+            
         metric.update(pred, target)
         loss_meter.update(loss)
 
@@ -396,15 +353,6 @@ def main(cfg):
         task_type='segsem',
         alpha=cfg.alpha,
     ).to('cuda')
-
-    if cfg.mode == 'pretrain_finetune':
-        state = load_state_finetune(backbone, cfg.ckpt) # 完成backbone权重的加载
-        logging.info(f"Pretrain finetune model from {cfg.ckpt}")
-
-        # 默认全量参数微调，如果需要部分参数微调，可以在这里设置
-        for name, param in backbone.named_parameters():
-            if 'backbone' in name:
-                param.requires_grad = True
                 
     model = SegSemHead(
         backbone=backbone,
@@ -412,7 +360,19 @@ def main(cfg):
         bn_momentum=cfg.model_cfg.bn_momentum,
     ).to('cuda')
 
-    
+    if cfg.mode == 'pretrain_finetune':
+        state = load_state(backbone, cfg.ckpt) # 完成backbone权重的加载
+        logging.info(f"Pretrain finetune model from {cfg.ckpt}")
+
+        # 默认全量参数微调，如果需要部分参数微调，可以在这里设置
+        for name, param in backbone.named_parameters():
+            if 'backbone' in name:
+                param.requires_grad = True
+
+        # 恢复断点（若存在上一次保存的 checkpoint）
+    # 首选使用 cfg.last_ckpt_path（训练脚本会每 epoch 保存该文件），若存在则恢复模型、优化器和 scaler 状态
+
+
     model_size, trainable_model_size = cal_model_params(model)
     logging.info('Number of params: %.4f M' % (model_size / 1e6))
     logging.info('Number of trainable params: %.4f M' % (trainable_model_size / 1e6))
@@ -425,14 +385,18 @@ def main(cfg):
     best_miou = 0
     steps_per_epoch = len(train_loader)
     scheduler_steps = steps_per_epoch * (start_epoch - 1)
+    
+    # scheduler = CosineLRScheduler(optimizer,
+    #                               t_initial=cfg.epochs * steps_per_epoch,
+    #                               lr_min=cfg.lr / 10000,
+    #                               cycle_decay=cfg.lr_decay,
+    #                               warmup_t=cfg.warmup_epochs * steps_per_epoch,
+    #                               warmup_lr_init=cfg.lr / 20)
+    
     scheduler = CosineLRScheduler(optimizer,
-                                  t_initial=cfg.epochs * steps_per_epoch,
-                                  lr_min=cfg.lr / 10000,
-                                  cycle_decay=cfg.lr_decay,
-                                  warmup_t=cfg.warmup_epochs * steps_per_epoch,
-                                  warmup_lr_init=cfg.lr / 20)
-
-
+                                t_initial=cfg.epochs * steps_per_epoch,
+                                lr_min=cfg.lr / 10000,
+                                cycle_decay=cfg.lr_decay)
 
     # 优化器
     # optimizer, scheduler, scaler = build_opti_sche(model, cfg, len(train_loader))
@@ -440,6 +404,18 @@ def main(cfg):
     # start_epoch = 1
     # best_epoch = 0
     # best_miou = 0
+
+
+    if cfg.mode == 'resume':
+        state = resume_state(model, cfg.last_ckpt_path, optimizer=optimizer, scaler=scaler)
+        # state may contain last_epoch/best_miou/best_epoch
+        last_epoch = state.get('last_epoch', None) if isinstance(state, dict) else None
+        if last_epoch is not None:
+            start_epoch = int(last_epoch) + 1
+            scheduler_steps = steps_per_epoch * (start_epoch - 1)
+        best_epoch = state.get('best_epoch', best_epoch) if isinstance(state, dict) else best_epoch
+        best_miou = state.get('best_miou', best_miou) if isinstance(state, dict) else best_miou
+        logging.info(f'Resumed from epoch {start_epoch-1}, best_miou={best_miou}, best_epoch={best_epoch}')
 
     steps_per_epoch = len(train_loader)
     scheduler_steps = steps_per_epoch * (start_epoch - 1)
@@ -471,6 +447,7 @@ def main(cfg):
                 val_loss, val_miou, val_macc, val_accs = validate(
                     cfg, model, val_loader, epoch,
                 )
+
             logging.info(f'@E{epoch} val:      '
                          + f'miou={val_miou:.4f} macc={val_macc:.4f} oa={val_accs:.4f} loss={val_loss:.4f}')
             if val_miou > best_miou:
@@ -528,28 +505,28 @@ if __name__ == '__main__':
     # import multiprocessing as mp
     # mp.set_start_method('spawn', force=True)
 
-    parser = argparse.ArgumentParser('scannetv2_200 training')
+    parser = argparse.ArgumentParser('scannetv2 200 training')
     # for prepare
     parser.add_argument('--exp', type=str, required=False, default='scannetv2_200')
-    parser.add_argument('--mode', type=str, required=False, default='train', choices=['train', 'finetune', 'resume', 'pretrain_finetune'])
-    parser.add_argument('--ckpt', type=str, required=False, default='')
-    parser.add_argument('--seed', type=int, required=False, default=8237)
-    parser.add_argument('--model_size', type=str, required=False, default='l',
-                        choices=['l'])
+    parser.add_argument('--mode', type=str, required=False, default='pretrain_finetune', choices=['train', 'finetune', 'resume', 'pretrain_finetune'])
+    parser.add_argument('--ckpt', type=str, required=False, default='/home/xxyu/project/PointMC4-distillation/exp/pretrain_ckpt/model_ckpt/scannet_v2_best_small.ckpt')
+    parser.add_argument('--seed', type=int, required=False, default=np.random.randint(1, 10000))
+    parser.add_argument('--model_size', type=str, required=False, default='l2',
+                        choices=['l', 'l2'])
 
     # for dataset
-    parser.add_argument('--dataset', type=str, required=False, default='/mnt/data/1/xxyu/pointcloud/scannet/')
+    parser.add_argument('--dataset', type=str, required=False, default='/mnt/data/a/xxyu/scannet/')
     parser.add_argument('--train_loop', type=int, required=False, default=6,
         help="训练时每个数据的重复次数"
     )
     parser.add_argument('--val_loop', type=int, required=False, default=1)
-    parser.add_argument('--batch_size', type=int, required=False, default=2)
+    parser.add_argument('--batch_size', type=int, required=False, default=4)
     parser.add_argument('--num_workers', type=int, required=False, default=16)
 
     # for train
-    parser.add_argument('--epochs', type=int, required=False, default=150)
+    parser.add_argument('--epochs', type=int, required=False, default=400)
     parser.add_argument("--warmup_epochs", type=int, required=False, default=10)
-    parser.add_argument("--lr", type=float, required=False, default=1e-3)
+    parser.add_argument("--lr", type=float, required=False, default=1e-4)
     parser.add_argument("--lr_mul", type=float, required=False, default=1.)
     parser.add_argument("--lr_decay", type=float, required=False, default=1.)
     parser.add_argument("--decay", type=float, required=False, default=0.05)
@@ -563,7 +540,7 @@ if __name__ == '__main__':
     parser.add_argument("--use_cp", action='store_true')
 
     parser.add_argument("--add_info", type=str, required=False, default='')
-    parser.add_argument("--device", type=int, required=False, default=0)
+    parser.add_argument("--device", type=int, required=False, default=1)
     parser.add_argument("--alpha", type=float, required=False, default=1)
 
     # distillation options

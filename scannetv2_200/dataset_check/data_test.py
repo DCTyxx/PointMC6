@@ -6,8 +6,8 @@ import argparse
 import numpy as np
 
 from torch.utils.data import DataLoader
-from scannet_v2_200.configs import model_configs
-from scannet_v2_200.dataset import ScanNetV2_200, scannetv2_200_collate_fn
+from scannetv2_200.configs import model_configs
+from scannetv2_200.dataset import ScanNetV2_200, scannetv2_200_collate_fn
 from utils.config import EasyConfig
 
 
