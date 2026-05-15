@@ -457,7 +457,7 @@ if __name__ == '__main__':
     parser.add_argument("--use_cp", action='store_true')
     parser.add_argument("--add_info", type=str, required=True, default='')
     parser.add_argument("--device", type=int, required=False, default=0)
-    parser.add_argument("--devices", type=str, required=False, default="2,4",
+    parser.add_argument("--devices", type=str, required=False, default="",
                         help="GPU id list for single-node training, e.g. '0' or '0,1,2'. Overrides --device when set.")
     parser.add_argument("--alpha", type=float, required=False, default=1)
     parser.add_argument("--ce", action='store_true')

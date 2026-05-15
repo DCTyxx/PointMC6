@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 
 import torch
 from torch.autograd import Function
@@ -13,6 +14,9 @@ path = Path(__file__).parent
 build_dir = path / "build"
 build_dir.mkdir(exist_ok=True)
 sources = [str(p) for p in path.glob("srcs/*.*") if p.suffix in [".cpp", ".cu"]]
+
+if any(src.endswith(".cu") for src in sources) and not torch.cuda.is_available():
+    os.environ.setdefault("TORCH_CUDA_ARCH_LIST", "7.0;7.5;8.0;8.6")
 
 cutils = load("cutils_", sources=sources, extra_cflags=["-O3", "-mavx2", "-funroll-loops"],
               extra_cuda_cflags=["-Xptxas", "-v"],
