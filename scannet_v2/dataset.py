@@ -11,6 +11,7 @@ from pathlib import Path
 from torch.utils.data import Dataset
 
 from backbone.camera import CameraOptions, CameraHelper, make_cam_points, merge_cam_points
+from backbone.data_augmentation import Compose
 from utils.cutils import grid_subsampling, grid_subsampling_test
 
 
@@ -120,7 +121,10 @@ class ScanNetV2(Dataset):
                  grid_size=[0.04, 0.08, 0.16, 0.32], # 每层体素大小
                  alpha=0.,
                  batch_size=8,
-                 cam_opts: CameraOptions = CameraOptions.default(cam_gen_method='center')
+                 cam_opts: CameraOptions = CameraOptions.default(cam_gen_method='center'),
+                 train_transform=None,
+                 train_geom_transform=None,
+                 train_color_transform=None,
         ):
         
 
@@ -135,6 +139,9 @@ class ScanNetV2(Dataset):
         self.alpha = alpha
         self.batch_size = batch_size
         self.cam_opts = cam_opts
+        self.train_transform = Compose(train_transform) if self.train and train_transform is not None else None
+        self.train_geom_transform = Compose(train_geom_transform) if self.train and train_geom_transform is not None else None
+        self.train_color_transform = Compose(train_color_transform) if self.train and train_color_transform is not None else None
 
         assert len(self.data_paths) > 0
 
@@ -193,16 +200,42 @@ class ScanNetV2(Dataset):
         idx //= self.loop
         xyz, col, norm, instance, lbl = self._unpack_scene(self.datas[idx])
 
-        # 数据增强，旋转
-        angle = random.random() * 2 * math.pi
-        cos, sin = math.cos(angle), math.sin(angle)
-        rotmat = np.array([[cos, sin, 0], [-sin, cos, 0], [0, 0, 1]])
-        norm = norm @ rotmat
-        rotmat *= random.uniform(0.8, 1.2)
-        xyz = xyz @ rotmat
-        xyz = self.els(xyz) # 弹性形变数据增强
+        if torch.is_tensor(xyz):
+            xyz = xyz.detach().cpu().numpy()
+        if torch.is_tensor(col):
+            col = col.detach().cpu().numpy()
+        if torch.is_tensor(norm):
+            norm = norm.detach().cpu().numpy()
+        if instance is not None and torch.is_tensor(instance):
+            instance = instance.detach().cpu().numpy()
+        if torch.is_tensor(lbl):
+            lbl = lbl.detach().cpu().numpy()
+
+        if self.train_transform is not None or self.train_geom_transform is not None:
+            data_dict = {"coord": xyz, "color": col, "normal": norm, "segment": lbl}
+            if instance is not None:
+                data_dict["instance"] = instance
+            if self.train_transform is not None:
+                data_dict = self.train_transform(data_dict)
+            if self.train_geom_transform is not None:
+                data_dict = self.train_geom_transform(data_dict)
+            xyz = data_dict["coord"]
+            col = data_dict["color"]
+            norm = data_dict["normal"]
+            lbl = data_dict["segment"]
+            instance = data_dict.get("instance", None)
+        else:
+            # Legacy fallback when no config transform is provided.
+            angle = random.random() * 2 * math.pi
+            cos, sin = math.cos(angle), math.sin(angle)
+            rotmat = np.array([[cos, sin, 0], [-sin, cos, 0], [0, 0, 1]])
+            norm = norm @ rotmat
+            rotmat *= random.uniform(0.8, 1.2)
+            xyz = xyz @ rotmat
+            xyz = self.els(xyz)
+
         xyz -= xyz.min(axis=0)[0]
-        
+
         xyz = torch.from_numpy(xyz).float() if isinstance(xyz, np.ndarray) else xyz.float()
         col = torch.from_numpy(col).float() if isinstance(col, np.ndarray) else col.float()
         norm = torch.from_numpy(norm).float() if isinstance(norm, np.ndarray) else norm.float()

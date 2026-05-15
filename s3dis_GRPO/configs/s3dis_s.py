@@ -16,6 +16,11 @@ class S3disConfig(EasyConfig):
         self.voxel_max = 30000
         self.cam_opts = CameraOptions.default(n_cameras=64, cam_gen_method='cycle')
         self.alpha = 0.1
+        self.train_transform = [
+            dict(type='RandomRotate', angle=[-1, 1], axis='z', always_apply=True),
+            dict(type='RandomScale', scale=[0.8, 1.2]),
+            dict(type='RandomJitter', sigma=0.005, clip=0.02),
+        ]
         if self.alpha == 0:
             self.cam_opts.n_cameras = 1 
 

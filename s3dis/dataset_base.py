@@ -8,6 +8,7 @@ from torch.utils.data import Dataset
 from pykdtree.kdtree import KDTree
 
 from backbone.camera import CameraOptions, CameraHelper, make_cam_points, merge_cam_points
+from backbone.data_augmentation import Compose
 from utils.cutils import grid_subsampling, grid_subsampling_test
 
 
@@ -45,7 +46,8 @@ class S3DIS(Dataset):
                  alpha=0.,
                  batch_size=8,
                  cam_opts: CameraOptions = CameraOptions.default(cam_gen_method='cycle'),
-                 device='cuda'
+                 device='cuda',
+                 train_transform=None,
                  ):
         dataset_dir = Path(dataset_dir)
         self.data_paths = list(dataset_dir.glob(f'[{area}]*.pt'))
@@ -59,6 +61,7 @@ class S3DIS(Dataset):
         self.batch_size = batch_size
         self.cam_opts = cam_opts
         self.device = device
+        self.train_transform = Compose(train_transform) if self.train and train_transform is not None else None
 
         assert len(self.data_paths) > 0
 
@@ -89,13 +92,24 @@ class S3DIS(Dataset):
         idx //= self.loop
         xyz, col, lbl = self.datas[idx]
 
-        angle = random.random() * 2 * math.pi
-        cos, sin = math.cos(angle), math.sin(angle)
-        rotmat = torch.tensor([[cos, sin, 0], [-sin, cos, 0], [0, 0, 1]])
-        rotmat *= random.uniform(0.8, 1.2)
-        xyz = xyz @ rotmat
-        xyz += torch.empty_like(xyz).normal_(std=0.005)
-        xyz -= xyz.min(dim=0)[0]
+        if self.train_transform is not None:
+            data_dict = {
+                "coord": xyz.detach().cpu().numpy(),
+                "color": col.detach().cpu().numpy(),
+                "segment": lbl.detach().cpu().numpy(),
+            }
+            data_dict = self.train_transform(data_dict)
+            xyz = torch.from_numpy(data_dict["coord"]).float()
+            col = torch.from_numpy(data_dict["color"]).float()
+            lbl = torch.from_numpy(data_dict["segment"]).long()
+        else:
+            angle = random.random() * 2 * math.pi
+            cos, sin = math.cos(angle), math.sin(angle)
+            rotmat = torch.tensor([[cos, sin, 0], [-sin, cos, 0], [0, 0, 1]])
+            rotmat *= random.uniform(0.8, 1.2)
+            xyz = xyz @ rotmat
+            xyz += torch.empty_like(xyz).normal_(std=0.005)
+            xyz -= xyz.min(dim=0)[0]
 
         # here grid size is assumed 0.04, so estimated downsampling ratio is ~14
         indices = grid_subsampling(xyz, 0.04, 2.5 / 14)

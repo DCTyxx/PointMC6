@@ -21,6 +21,16 @@ class ModelNet40Config(EasyConfig):
         self.weight = [889/625, 889/106, 889/515, 889/173, 889/572, 889/335, 889/64, 889/197, 1, 889/167, 889/79, 889/137, 889/200, 889/109, 889/200, 889/149, 889/171, 889/155, 889/145, 889/124, 889/149, 889/284, 889/465, 889/200, 889/88, 889/231, 889/239, 889/104, 889/115, 889/128, 889/680, 889/124, 889/90, 889/392, 889/163, 889/344, 889/267, 889/475, 889/87, 889/103]
 
         self.alpha = 0.1
+        self.train_transform = [
+            dict(type='CenterShift', apply_z=False),
+            dict(type='RandomRotate', angle=[-1, 1], axis='z', p=1.0),
+            dict(type='RandomScale', scale=[0.8, 1.2]),
+            dict(type='RandomShift', shift=[-0.1, 0.1], p=1.0),
+            dict(type='RandomJitter', sigma=0.01, clip=0.05),
+            dict(type='RandomDropout', dropout_ratio=0.2, dropout_application_ratio=0.5),
+            dict(type='RandomShuffle'),
+            dict(type='RandomSample', num_points=self.num_points),
+        ]
         if self.alpha == 0:
             self.cam_opts.n_cameras = 1  # whatever
 

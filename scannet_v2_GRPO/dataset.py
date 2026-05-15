@@ -16,6 +16,7 @@ from torch.utils.data import Dataset
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../'))
 
 from backbone.camera import CameraOptions, CameraHelper, make_cam_points, merge_cam_points
+from backbone.data_augmentation import Compose
 from utils.cutils import grid_subsampling, grid_subsampling_test
 
 
@@ -129,6 +130,9 @@ class ScanNetV2(Dataset):
                  serialize=False,
                  order_list=None,
                  hwd=False,
+                 train_transform=None,
+                 train_geom_transform=None,
+                 train_color_transform=None,
                  ):
         self.data_root = Path(base_dir)
         self.split = "train" if train else "val"
@@ -145,6 +149,9 @@ class ScanNetV2(Dataset):
         self.serialize = serialize
         self.order_list = order_list
         self.hwd = hwd
+        self.train_transform = Compose(train_transform) if self.train and train_transform is not None else None
+        self.train_geom_transform = Compose(train_geom_transform) if self.train and train_geom_transform is not None else None
+        self.train_color_transform = Compose(train_color_transform) if self.train and train_color_transform is not None else None
 
         assert len(self.data_paths) > 0
 
@@ -195,14 +202,30 @@ class ScanNetV2(Dataset):
         idx //= self.loop
         xyz, col, norm, lbl = self.datas[idx]
 
-        angle = random.random() * 2 * math.pi
-        cos, sin = math.cos(angle), math.sin(angle)
-        rotmat = torch.tensor([[cos, sin, 0], [-sin, cos, 0], [0, 0, 1]])
-        norm = norm @ rotmat  # norm 随机增强
-        rotmat *= random.uniform(0.8, 1.2)
-        xyz = xyz @ rotmat # xyz 随机旋转
-        xyz = self.els(xyz) # elastic distortion
-        xyz -= xyz.min(dim=0)[0] # 确定原点
+        if self.train_transform is not None or self.train_geom_transform is not None:
+            data_dict = {
+                "coord": xyz.detach().cpu().numpy(),
+                "color": col.detach().cpu().numpy(),
+                "normal": norm.detach().cpu().numpy(),
+                "segment": lbl.detach().cpu().numpy(),
+            }
+            if self.train_transform is not None:
+                data_dict = self.train_transform(data_dict)
+            if self.train_geom_transform is not None:
+                data_dict = self.train_geom_transform(data_dict)
+            xyz = torch.from_numpy(data_dict["coord"]).float()
+            col = torch.from_numpy(data_dict["color"]).float()
+            norm = torch.from_numpy(data_dict["normal"]).float()
+            lbl = torch.from_numpy(data_dict["segment"]).long()
+        else:
+            angle = random.random() * 2 * math.pi
+            cos, sin = math.cos(angle), math.sin(angle)
+            rotmat = torch.tensor([[cos, sin, 0], [-sin, cos, 0], [0, 0, 1]])
+            norm = norm @ rotmat
+            rotmat *= random.uniform(0.8, 1.2)
+            xyz = xyz @ rotmat
+            xyz = self.els(xyz)
+        xyz -= xyz.min(dim=0)[0]
 
         # here grid size is assumed 0.02, so estimated downsampling ratio is ~1.5
         indices = grid_subsampling(xyz, 0.02, 2.5 / 1.5)

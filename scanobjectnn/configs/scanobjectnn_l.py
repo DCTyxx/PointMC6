@@ -21,6 +21,14 @@ class ScanObjectNNConfig(EasyConfig):
         self.weight = [1585/298, 1585/794, 1585/406, 1585/1344, 1585/1585, 1585/592, 1585/678, 1585/892, 1585/1084, 1585/922, 1585/564, 1585/405, 1585/469, 1585/1058, 1585/325]
         
         self.alpha = 0.1
+        self.train_transform = [
+            dict(type='RandomRotate', angle=[-1, 1], axis='y', always_apply=True),
+            dict(type='RandomScale', scale=[0.9, 1.1], anisotropic=True),
+            dict(type='RandomJitter', sigma=0.01, clip=0.03),
+            dict(type='RandomShift', shift=[-0.05, 0.05], p=0.5),
+            dict(type='RandomPointDropout', max_dropout_ratio=0.2, p=0.3),
+            dict(type='RandomShuffle'),
+        ]
         if self.alpha == 0:
             self.cam_opts.n_cameras = 1  # whatever
 

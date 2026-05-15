@@ -30,8 +30,6 @@ def get_activation(activation):
     else:
         return nn.ReLU(inplace=True)
 
-
-
 def log_map_0(x: torch.Tensor, eps: float = 1e-6):
     """
     log_0: Poincaré 球 → 切空间
@@ -44,8 +42,6 @@ def log_map_0(x: torch.Tensor, eps: float = 1e-6):
     direction = x / (norm + eps)
     v = artanh * direction
     return v
-
-
 
 def get_biase(p_group, biase_fn='n2f'):
     distance_large = torch.norm(p_group, dim=-1) # [N, K]
@@ -62,7 +58,6 @@ def get_biase(p_group, biase_fn='n2f'):
     else:
         biase = torch.ones_like(distance_large)
     return biase.reshape(-1, 1)
-
 
 
 class LocalFusionModule(nn.Module):
@@ -119,8 +114,6 @@ class LocalFusionModule(nn.Module):
         
         self.beta = nn.Parameter(torch.ones(1),requires_grad=True)
         self.gamma = nn.Parameter(torch.ones(1),requires_grad=True)
-
-
         
     def forward(self, p, f, group_idx, group_idx_small=None, biase_fn=None, alpha=1):
         assert len(f.shape) == 2
@@ -237,7 +230,6 @@ class PointMC(nn.Module):
         self.biase_fn = biase_fn
         self.batch_size = batch_size
 
-
         if not is_head:
             self.skip_proj = nn.Sequential(
                 nn.Linear(self.in_channels, self.out_channels, bias=False),
@@ -245,7 +237,6 @@ class PointMC(nn.Module):
             )
             self.la = LocalAggregation(self.in_channels, self.out_channels, bn_momentum, 0.3)
             nn.init.constant_(self.skip_proj[1].weight, 0.3)
-
 
         self.local_module = LocalFusionModule(
             layer_index=layer_index,
@@ -255,7 +246,6 @@ class PointMC(nn.Module):
             use_cp=use_cp,
         )
 
-
         self.res_mlp = InvResMLP(
             channels=self.out_channels,
             res_blocks=res_blocks[layer_index],
@@ -264,7 +254,6 @@ class PointMC(nn.Module):
             drop_path=drop_paths[layer_index],
         )
         
-
         mamba_config_S.n_layer = mamba_blocks[layer_index]
         self.global_module = GlobalPerceptionModule(
             layer_index=layer_index,
@@ -274,7 +263,6 @@ class PointMC(nn.Module):
             bn_momentum=bn_momentum,
             cam_opts=cam_opts,
         )
-
 
         mamba_config_T.n_layer = mamba_blocks[layer_index]
         self.global_module_dist = GPM_Dist(
@@ -286,7 +274,6 @@ class PointMC(nn.Module):
             cam_opts=cam_opts,
         )
 
-
         if self.task_type != 'cls':
             self.post_proj = nn.Sequential(
                 nn.BatchNorm1d(self.out_channels, momentum=bn_momentum),
@@ -294,7 +281,6 @@ class PointMC(nn.Module):
             )
             nn.init.constant_(self.post_proj[0].weight, (channel_list[0] / self.out_channels) ** 0.5)
             self.head_drop = DropPath(head_drops[layer_index])
-
 
         if diff_std is not None:
             self.use_diff = True
@@ -307,7 +293,6 @@ class PointMC(nn.Module):
             )
         else:
             self.use_diff = False
-
 
         if not is_tail:
             self.sub = PointMC(
@@ -350,18 +335,14 @@ class PointMC(nn.Module):
 
 
     def forward(self, p, f, f_cam, cam_points: CameraPoints):
-
-
         # 对f进行拓展，如果f不满足[n,10]的形状，则进行拓展
         if f.shape[1] < self.in_channels:
             pad_dim = self.in_channels - f.shape[1]
             pad = torch.zeros(f.shape[0], pad_dim, device=f.device, dtype=f.dtype)
             f = torch.cat([f, pad], dim=1)
 
-        
         if self.is_head:
             p = p.mul_(self.diff_factor)
-
 
         if not self.is_head:
             idx = cam_points.idx_ds[self.layer_index - 1]
@@ -370,11 +351,9 @@ class PointMC(nn.Module):
             pre_group_idx = cam_points.idx_group[self.layer_index - 1]
             f = self.skip_proj(f)[idx] + self.la(f.unsqueeze(0), pre_group_idx.unsqueeze(0)).squeeze(0)[idx]
 
-
         # local fusion, group and abstract the local points set
         # 局部融合，分组和抽象局部点集
         group_idx = cam_points.idx_group[self.layer_index] # 取出第K层的分组索引
-
         group_idx_small = cam_points.idx_group_small[self.layer_index]
         
         if group_idx_small is None:
@@ -383,21 +362,16 @@ class PointMC(nn.Module):
             f_local = self.local_module(p, f, group_idx, group_idx_small, biase_fn=self.biase_fn, alpha=self.alpha) # 局部融合
         # local aggregation and propagation 局部聚合和传播
         pts = cam_points.pts_list[self.layer_index].tolist() # pts获得的是采样后的索引
-
         f_local = self.res_mlp(f_local.unsqueeze(0), group_idx.unsqueeze(0), pts)
-        
         f_local = f_local.squeeze(0)
 
-
-        # 加一个轻量的 point importance evaluation module，对每个点打分，然后只保留高分点/高分 token，再送入 Mamba。
-
+        # global perception 全局感知
         # f_global = self.global_module(f_local, f_cam, offset=cam_points.offset[self.layer_index])
         f_global_dist = self.global_module_dist(f_local, f_cam, offset=cam_points.offset[self.layer_index])
 
         # 进行联合优化
         f = f_global_dist + f_local
         f_sub, diff = self.sub(p, f, f_cam, cam_points) if not self.is_tail else (None, None)
-
         f_out = f
         if self.task_type != 'cls':
             f_out = self.post_proj(f_out)
@@ -411,8 +385,6 @@ class PointMC(nn.Module):
 
         # 计算差异损失
         diff = self.diff_loss(p, f, group_idx, diff)
-
-
         return f_out, diff
 
 

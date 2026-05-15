@@ -227,7 +227,8 @@ def main(cfg):
             alpha=cfg.model_cfg.train_cfg.alpha,
             batch_size=cfg.batch_size,
             cam_opts=cfg.model_cfg.train_cfg.cam_opts,
-            device=cfg.device
+            device=cfg.device,
+            train_transform=getattr(cfg.model_cfg.train_cfg, 'train_transform', None),
         ),
         batch_size=cfg.batch_size,
         collate_fn=s3dis_collate_fn,
@@ -250,6 +251,7 @@ def main(cfg):
             alpha=cfg.model_cfg.train_cfg.alpha,
             batch_size=1,
             cam_opts=cfg.model_cfg.train_cfg.cam_opts,
+            train_transform=getattr(cfg.model_cfg.train_cfg, 'train_transform', None),
         ),
         batch_size=1,
         collate_fn=s3dis_test_collate_fn,

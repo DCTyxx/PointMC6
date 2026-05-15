@@ -124,7 +124,8 @@ def main(cfg):
             n_samples=cfg.model_cfg.train_cfg.n_samples,
             alpha=cfg.model_cfg.train_cfg.alpha,
             batch_size=cfg.batch_size,
-            cam_opts=cfg.model_cfg.train_cfg.cam_opts
+            cam_opts=cfg.model_cfg.train_cfg.cam_opts,
+            train_transform=getattr(cfg.model_cfg.train_cfg, 'train_transform', None),
         ),
         batch_size=cfg.batch_size,
         collate_fn=modelnet40_collate_fn,
@@ -144,7 +145,8 @@ def main(cfg):
             n_samples=cfg.model_cfg.train_cfg.n_samples,
             alpha=cfg.model_cfg.train_cfg.alpha,
             batch_size=cfg.batch_size,
-            cam_opts=cfg.model_cfg.train_cfg.cam_opts
+            cam_opts=cfg.model_cfg.train_cfg.cam_opts,
+            train_transform=getattr(cfg.model_cfg.train_cfg, 'train_transform', None),
         ),
         batch_size=cfg.batch_size,
         collate_fn=modelnet40_collate_fn,

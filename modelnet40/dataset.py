@@ -20,6 +20,7 @@ class ModelNet40(Dataset):
                  alpha=0.,
                  batch_size=32,
                  cam_opts: CameraOptions = CameraOptions.default(cam_gen_method='cycle'),
+                 train_transform=None,
                  ):
         dataset_dir = Path(dataset_dir)
 
@@ -43,15 +44,7 @@ class ModelNet40(Dataset):
         self.label = torch.cat(label)
 
 
-        # data_augment = [
-        #     dict(type='RandomRotate', angle=[-1, 1], axis='z', always_apply=True),
-        #     dict(type='RandomScale', scale=[0.9, 1.1]),
-        #     dict(type='RandomJitter', sigma=0.005, clip=0.02),
-        #     dict(type='RandomDropout', p=0.5, drop_augment=0.5),
-        #     dict(type='RandomShuffle'),
-        # ]
-
-        train_transform = [
+        default_train_transform = [
             dict(type="CenterShift", apply_z=False),
             dict(type="RandomRotate", angle=[-1, 1], axis="z", p=1.0),
             dict(type="RandomScale", scale=[0.8, 1.2]),
@@ -61,7 +54,7 @@ class ModelNet40(Dataset):
             dict(type="RandomShuffle"),
             dict(type="RandomSample", num_points=self.num_points),
         ]
-
+        train_transform = default_train_transform if train_transform is None else train_transform
         self.data_augment = Compose(train_transform) if self.train else None
 
 

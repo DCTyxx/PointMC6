@@ -231,6 +231,7 @@ class SphereCrop:
     def __init__(self, point_max=80000, sample_rate=None, mode="random"):
         self.point_max = point_max
         self.sample_rate = sample_rate
+        assert mode in ["random", "center", "all"]
         self.mode = mode
 
     def __call__(self, data_dict):
@@ -238,16 +239,18 @@ class SphereCrop:
             return data_dict
         coord = data_dict["coord"]
         n = len(coord)
-        point_max = int(n * self.sample_rate) if self.sample_rate is not None else self.point_max
+        point_max = int(np.random.uniform(self.sample_rate, 1) * n) if self.sample_rate is not None else self.point_max
         point_max = min(point_max, n)
         if point_max <= 0 or n <= point_max:
             return data_dict
-        if self.mode == "center":
-            center = (coord.min(axis=0) + coord.max(axis=0)) / 2
-        elif self.mode == "random":
+        if self.mode == "random":
             center = coord[np.random.randint(n)]
+        elif self.mode == "center":
+            center = coord[n // 2]
+        elif self.mode == "all":
+            raise NotImplementedError
         else:
-            raise ValueError(f"Unsupported crop mode: {self.mode}")
+            raise NotImplementedError
         index = np.argsort(np.sum((coord - center) ** 2, axis=1))[:point_max]
         return index_operator(data_dict, index)
 

@@ -56,6 +56,7 @@ class ScanObjectNN(Dataset):
                  batch_size=32,
                  data_name = 'PB_T50_RS',
                  cam_opts: CameraOptions = CameraOptions.default(cam_gen_method='cycle'),
+                 train_transform=None,
                  ):
         dataset_dir = Path(dataset_dir)
 
@@ -80,14 +81,16 @@ class ScanObjectNN(Dataset):
         self.alpha = alpha
         self.batch_size = batch_size
         self.cam_opts = cam_opts
-        self.train_transform = Compose([
+        default_train_transform = [
             dict(type='RandomRotate', angle=[-1, 1], axis='y', always_apply=True),
             dict(type='RandomScale', scale=[0.9, 1.1], anisotropic=True),
             dict(type='RandomJitter', sigma=0.01, clip=0.03),
             dict(type='RandomShift', shift=[-0.05, 0.05], p=0.5),
             dict(type='RandomPointDropout', max_dropout_ratio=0.2, p=0.3),
             dict(type='RandomShuffle'),
-        ]) if self.train else None
+        ]
+        train_transform = default_train_transform if train_transform is None else train_transform
+        self.train_transform = Compose(train_transform) if self.train else None
 
 
         f = h5py.File(self.data_path, 'r')

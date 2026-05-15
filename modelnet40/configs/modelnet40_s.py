@@ -20,6 +20,16 @@ class ModelNet40Config(EasyConfig):
         self.n_cameras = 8
         self.cam_opts = CameraOptions.default(n_cameras=self.n_cameras, cam_gen_method='cycle')
         self.alpha = 0.1
+        self.train_transform = [
+            dict(type='CenterShift', apply_z=False),
+            dict(type='RandomRotate', angle=[-1, 1], axis='z', p=1.0),
+            dict(type='RandomScale', scale=[0.8, 1.2]),
+            dict(type='RandomShift', shift=[-0.1, 0.1], p=1.0),
+            dict(type='RandomJitter', sigma=0.01, clip=0.05),
+            dict(type='RandomDropout', dropout_ratio=0.2, dropout_application_ratio=0.5),
+            dict(type='RandomShuffle'),
+            dict(type='RandomSample', num_points=self.num_points),
+        ]
         if self.alpha == 0:
             self.cam_opts.n_cameras = 1
 

@@ -129,7 +129,9 @@ class ScanNetV2_200(Dataset):
             dict(type='RandomColorDrop', p=0.2, color_augment=0.0),
             dict(type='NormalizeColor'),
         ]
-        self.train_geom_transform = Compose(default_geom_transform if train_geom_transform is None else train_geom_transform) if self.train else None
+        if self.train and train_geom_transform is None and train_transform is None:
+            train_geom_transform = default_geom_transform
+        self.train_geom_transform = Compose(train_geom_transform) if self.train and train_geom_transform is not None else None
         self.train_color_transform = Compose(default_color_transform if train_color_transform is None else train_color_transform) if self.train else None
         self.els = ElasticDistortion() # 仅保留给当前 test-time 路径使用
 
