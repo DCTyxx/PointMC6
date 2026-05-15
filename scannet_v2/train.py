@@ -49,6 +49,10 @@ def unwrap_model(model):
     return model.module if isinstance(model, DDP) else model
 
 
+def get_voxel_max(cfg_obj, default=80000):
+    return getattr(cfg_obj, 'voxel_max', default)
+
+
 def sync_metric_and_meters(cfg, metric, *meters):
     if not is_distributed(cfg):
         return
@@ -203,7 +207,7 @@ def main(cfg):
             loop=cfg.train_loop,
             train=True,
             warmup=False,
-            voxel_max=cfg.model_cfg.train_cfg.voxel_max,
+            voxel_max=get_voxel_max(cfg.model_cfg.train_cfg),
             k=cfg.model_cfg.train_cfg.k,
             grid_size=cfg.model_cfg.train_cfg.grid_size,
             alpha=cfg.model_cfg.train_cfg.alpha,
@@ -227,7 +231,7 @@ def main(cfg):
             loop=cfg.batch_size,
             train=True,
             warmup=True,
-            voxel_max=cfg.model_cfg.warmup_cfg.voxel_max,
+            voxel_max=get_voxel_max(cfg.model_cfg.warmup_cfg),
             k=cfg.model_cfg.warmup_cfg.k,
             grid_size=cfg.model_cfg.warmup_cfg.grid_size,
             alpha=cfg.model_cfg.warmup_cfg.alpha,
@@ -259,7 +263,7 @@ def main(cfg):
             loop=cfg.val_loop,
             train=False,
             warmup=False,
-            voxel_max=cfg.model_cfg.train_cfg.voxel_max,
+            voxel_max=get_voxel_max(cfg.model_cfg.train_cfg),
             k=cfg.model_cfg.train_cfg.k,
             grid_size=cfg.model_cfg.train_cfg.grid_size,
             alpha=cfg.model_cfg.train_cfg.alpha,
