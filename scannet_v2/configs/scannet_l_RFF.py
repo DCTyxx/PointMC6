@@ -12,7 +12,7 @@ class ScanNetV2Config(EasyConfig):
         self.name = 'ScanNetV2Config'
         self.k = [24, 24, 24, 24, 24]
         self.grid_size = [0.04, 0.08, 0.16, 0.32]
-        self.voxel_max = 80000
+        self.voxel_max_rate = 0.6
         self.cam_opts = CameraOptions.default(cam_gen_method='rff', cam_feature=[256, 4])
         self.alpha = 0.1
         self.train_transform = [
@@ -27,9 +27,8 @@ class ScanNetV2Config(EasyConfig):
             dict(type='InstanceDropOut', p=0.1, drop_ratio=0.5),
             dict(type='InstanceColorDropout', p=0.2, drop_value=0),
             dict(type='SwapInstances', p=0.2),
+            dict(type='SphereCrop', sample_rate=self.voxel_max_rate, mode="random"),
         ]
-        if self.alpha == 0:
-            self.cam_opts.n_cameras = 1  # whatever
 
 
 class ScanNetV2WarmupConfig(EasyConfig):

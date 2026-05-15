@@ -8,6 +8,7 @@ import numpy as np
 from pathlib import Path
 from torch.utils.data import Dataset
 from backbone.camera import CameraOptions, CameraHelper, make_cam_points, merge_cam_points
+from backbone.data_augmentation import Compose
 from utils.cutils import grid_subsampling, grid_subsampling_test
 
 # 这个数据集包含了normal信息, 尝试加上offset的内容
@@ -46,7 +47,8 @@ class S3DIS(Dataset):
                  alpha=0.,
                  batch_size=8,
                  cam_opts: CameraOptions = CameraOptions.default(cam_gen_method='cycle'),
-                 device='cuda'
+                 device='cuda',
+                 train_color_transform=None,
                  ):
         dataset_dir = Path(dataset_dir)
         self.data_paths = list(dataset_dir.glob(f'[{area}]*.pth'))
@@ -60,6 +62,7 @@ class S3DIS(Dataset):
         self.batch_size = batch_size
         self.cam_opts = cam_opts
         self.device = device
+        self.train_color_transform = Compose(train_color_transform) if self.train and train_color_transform is not None else None
 
         assert len(self.data_paths) > 0
 
@@ -123,16 +126,21 @@ class S3DIS(Dataset):
         norm = norm[indices]
 
 
-        if random.random() < 0.2:
-            col.fill_(0.)
+        if self.train_color_transform is not None:
+            data_dict = {"color": col.numpy()}
+            data_dict = self.train_color_transform(data_dict)
+            col = torch.from_numpy(data_dict["color"]).float()
         else:
             if random.random() < 0.2:
-                colmin = col.min(dim=0, keepdim=True)[0]
-                colmax = col.max(dim=0, keepdim=True)[0]
-                scale = 255 / (colmax - colmin)
-                alpha = random.random()
-                col = (1 - alpha + alpha * scale) * col - alpha * colmin * scale
-            col.mul_(1 / 250.)
+                col.fill_(0.)
+            else:
+                if random.random() < 0.2:
+                    colmin = col.min(dim=0, keepdim=True)[0]
+                    colmax = col.max(dim=0, keepdim=True)[0]
+                    scale = 255 / (colmax - colmin)
+                    alpha = random.random()
+                    col = (1 - alpha + alpha * scale) * col - alpha * colmin * scale
+                col.mul_(1 / 250.)
 
         if self.train and random.random() < 0.2:
             norm.fill_(0.)

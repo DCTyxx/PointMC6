@@ -48,6 +48,7 @@ class S3DIS(Dataset):
                  cam_opts: CameraOptions = CameraOptions.default(cam_gen_method='cycle'),
                  device='cuda',
                  train_transform=None,
+                 train_color_transform=None,
                  ):
         dataset_dir = Path(dataset_dir)
         self.data_paths = list(dataset_dir.glob(f'[{area}]*.pt'))
@@ -62,6 +63,7 @@ class S3DIS(Dataset):
         self.cam_opts = cam_opts
         self.device = device
         self.train_transform = Compose(train_transform) if self.train and train_transform is not None else None
+        self.train_color_transform = Compose(train_color_transform) if self.train and train_color_transform is not None else None
 
         assert len(self.data_paths) > 0
 
@@ -125,16 +127,21 @@ class S3DIS(Dataset):
         rgb = col.clone()
         lbl = lbl[indices]
 
-        if random.random() < 0.2:
-            col.fill_(0.)
+        if self.train_color_transform is not None:
+            data_dict = {"color": col.numpy()}
+            data_dict = self.train_color_transform(data_dict)
+            col = torch.from_numpy(data_dict["color"]).float()
         else:
             if random.random() < 0.2:
-                colmin = col.min(dim=0, keepdim=True)[0]
-                colmax = col.max(dim=0, keepdim=True)[0]
-                scale = 255 / (colmax - colmin)
-                alpha = random.random()
-                col = (1 - alpha + alpha * scale) * col - alpha * colmin * scale
-            col.mul_(1 / 250.)
+                col.fill_(0.)
+            else:
+                if random.random() < 0.2:
+                    colmin = col.min(dim=0, keepdim=True)[0]
+                    colmax = col.max(dim=0, keepdim=True)[0]
+                    scale = 255 / (colmax - colmin)
+                    alpha = random.random()
+                    col = (1 - alpha + alpha * scale) * col - alpha * colmin * scale
+                col.mul_(1 / 250.)
 
         height = xyz[:, 2:]
         feature = torch.cat([col, height], dim=1)

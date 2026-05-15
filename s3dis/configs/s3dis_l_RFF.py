@@ -13,16 +13,24 @@ class S3disConfig(EasyConfig):
         self.name = 'S3disConfig'
         self.k = [24, 24, 24, 24]
         self.grid_size = [0.08, 0.16, 0.32]
-        self.voxel_max = 30000
-        self.cam_opts = CameraOptions.default(cam_gen_method='rff', cam_feature=[256, 4])
+        self.voxel_max_rate = 0.6
+        self.cam_opts = CameraOptions.default(n_cameras=64, cam_gen_method='cycle')
         self.alpha = 0.1
         self.train_transform = [
             dict(type='RandomRotate', angle=[-1, 1], axis='z', always_apply=True),
             dict(type='RandomScale', scale=[0.8, 1.2]),
             dict(type='RandomJitter', sigma=0.005, clip=0.02),
+            dict(type='SphereCrop', sample_rate=self.voxel_max_rate, mode="random"),
         ]
-        if self.alpha == 0:
-            self.cam_opts.n_cameras = 1  # whatever
+        self.train_color_transform = [
+            dict(type='ChromaticAutoContrast', p=0.2),
+            dict(type='ChromaticTranslation', p=0.2, ratio=0.05),
+            dict(type='ChromaticJitter', p=0.2, std=0.01),
+            dict(type='RandomBrightnessContrast', p=0.2, brightness=0.2, contrast=0.2),
+            dict(type='RandomColorDrop', p=0.2, color_augment=0.0),
+            dict(type='RandomGrayScale', p=0.1),
+            dict(type='NormalizeColor'),
+        ]
 
 
 class S3disWarmupConfig(EasyConfig):

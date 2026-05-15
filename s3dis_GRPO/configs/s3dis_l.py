@@ -21,6 +21,11 @@ class S3disConfig(EasyConfig):
             dict(type='RandomScale', scale=[0.8, 1.2]),
             dict(type='RandomJitter', sigma=0.005, clip=0.02),
         ]
+        self.train_color_transform = [
+            dict(type='ChromaticAutoContrast', p=0.2),
+            dict(type='RandomColorDrop', p=0.2, color_augment=0.0),
+            dict(type='NormalizeColor'),
+        ]
         if self.alpha == 0:
             self.cam_opts.n_cameras = 1  # whatever
 
