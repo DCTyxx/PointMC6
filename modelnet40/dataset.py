@@ -71,7 +71,7 @@ class ModelNet40(Dataset):
 
     def __getitem__(self, idx):
         xyz = self.datas[idx].clone().numpy().astype("float32")
-        label = self.label[idx].long().squeeze()
+        label = self.label[idx].long().view(1)
 
         data_dict = {"coord": xyz}
 
