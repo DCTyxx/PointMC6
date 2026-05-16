@@ -6,7 +6,7 @@ import matplotlib.pyplot as plt
 from tqdm import tqdm
 import argparse
 from s3dis.configs import model_configs
-from s3dis.dataset_norm import S3DIS, s3dis_collate_fn
+from s3dis.dataset_origin import S3DIS, s3dis_collate_fn
 from utils.config import EasyConfig
 from torch.utils.data import DataLoader
 from pytorch3d.ops import knn_points

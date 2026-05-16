@@ -30,7 +30,7 @@ from tqdm import tqdm
 
 from backbone.model import SegSemHead, PointMC
 from scannet_v2.configs import model_configs
-from scannet_v2.dataset2 import ScanNetV2, scannetv2_collate_fn
+from scannet_v2.dataset_origin import ScanNetV2, scannetv2_collate_fn
 from utils.config import EasyConfig
 from utils.logger import setup_logger_dist, format_dict, format_list
 from utils.metrics import Timer, Metric2, AverageMeter

@@ -7,7 +7,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 from s3dis.configs import model_configs
-from s3dis.dataset_base import S3DIS, s3dis_test_collate_fn
+from s3dis.dataset import S3DIS, s3dis_test_collate_fn
 from utils.config import EasyConfig
 from utils.misc import set_random_seed
 

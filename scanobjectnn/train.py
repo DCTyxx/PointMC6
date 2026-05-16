@@ -16,7 +16,7 @@ from tqdm import tqdm
 from backbone.model_cSSM import ClsHead, PointMC
 
 from scanobjectnn.configs import model_configs
-from scanobjectnn.dataset import ScanObjectNN, scanobjectnn_collate_fn
+from scanobjectnn.dataset_origin import ScanObjectNN, scanobjectnn_collate_fn
 from utils.config import EasyConfig
 from utils.logger import setup_logger_dist, format_dict
 from utils.metrics import Timer, Metric2, AverageMeter

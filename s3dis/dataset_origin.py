@@ -3,15 +3,13 @@ import __init__
 import math
 import random
 import torch
-import numpy as np
 
-from pathlib import Path
+from pykdtree.kdtree import KDTree
 from torch.utils.data import Dataset
+from pathlib import Path
 from backbone.camera import CameraOptions, CameraHelper, make_cam_points, merge_cam_points
-from backbone.data_augmentation import Compose
 from utils.cutils import grid_subsampling, grid_subsampling_test
 
-# 这个数据集包含了normal信息, 尝试加上offset的内容
 
 class S3DIS(Dataset):
     classes = [
@@ -46,12 +44,12 @@ class S3DIS(Dataset):
                  grid_size=[0.08, 0.16, 0.32],
                  alpha=0.,
                  batch_size=8,
-                 cam_opts: CameraOptions = CameraOptions.default(cam_gen_method='cycle'),
+                 cam_opts: CameraOptions = CameraOptions.default(),
                  device='cuda',
-                 train_color_transform=None,
+                 **kwargs
                  ):
         dataset_dir = Path(dataset_dir)
-        self.data_paths = list(dataset_dir.glob(f'[{area}]*.pth'))
+        self.data_paths = list(dataset_dir.glob(f'[{area}]*.pt'))
         self.loop = loop
         self.train = train
         self.warmup = warmup
@@ -62,7 +60,6 @@ class S3DIS(Dataset):
         self.batch_size = batch_size
         self.cam_opts = cam_opts
         self.device = device
-        self.train_color_transform = Compose(train_color_transform) if self.train and train_color_transform is not None else None
 
         assert len(self.data_paths) > 0
 
@@ -70,14 +67,14 @@ class S3DIS(Dataset):
             max_n = 0
             selected_data = self.data_paths[0]
             for data in self.data_paths:
-                n = torch.load(data, weights_only=False)[0].shape[0]
+                n = torch.load(data)[0].shape[0]
                 if n > max_n:
                     max_n = n
                     selected_data = data
             # use selected data with max n to warmup model
             self.data_paths = [selected_data]
 
-        self.datas = [torch.load(path, weights_only=False) for path in self.data_paths]
+        self.datas = [torch.load(path) for path in self.data_paths]
 
     def __len__(self):
         return len(self.data_paths) * self.loop
@@ -91,29 +88,20 @@ class S3DIS(Dataset):
             return self.get_test_item(idx)
 
         idx //= self.loop
-        xyz, col, norm, lbl = self.datas[idx]
+        xyz, col, lbl = self.datas[idx]
 
-        # 数据增强，旋转
         angle = random.random() * 2 * math.pi
         cos, sin = math.cos(angle), math.sin(angle)
-        rotmat = np.array([[cos, sin, 0], [-sin, cos, 0], [0, 0, 1]])
-        norm = norm @ rotmat
+        rotmat = torch.tensor([[cos, sin, 0], [-sin, cos, 0], [0, 0, 1]])
         rotmat *= random.uniform(0.8, 1.2)
         xyz = xyz @ rotmat
-        xyz -= xyz.min(axis=0)[0]
-
-
-        xyz = torch.from_numpy(xyz).float()
-        col = torch.from_numpy(col).float()
-        norm = torch.from_numpy(norm).float()
-        lbl = torch.from_numpy(lbl).long()
-
+        xyz += torch.empty_like(xyz).normal_(std=0.005)
+        xyz -= xyz.min(dim=0)[0]
 
         # here grid size is assumed 0.04, so estimated downsampling ratio is ~14
         indices = grid_subsampling(xyz, 0.04, 2.5 / 14)
+
         xyz = xyz[indices]
-
-
         if xyz.shape[0] > self.voxel_max:
             pt = random.choice(xyz)
             condition = (xyz - pt).square().sum(dim=1).argsort()[:self.voxel_max].sort()[0]  # sort to preserve locality
@@ -123,46 +111,26 @@ class S3DIS(Dataset):
         col = col[indices].float()
         rgb = col.clone()
         lbl = lbl[indices]
-        norm = norm[indices]
 
-
-        if self.train_color_transform is not None:
-            data_dict = {"color": col.numpy()}
-            data_dict = self.train_color_transform(data_dict)
-            col = torch.from_numpy(data_dict["color"]).float()
+        if random.random() < 0.2:
+            col.fill_(0.)
         else:
             if random.random() < 0.2:
-                col.fill_(0.)
-            else:
-                if random.random() < 0.2:
-                    colmin = col.min(dim=0, keepdim=True)[0]
-                    colmax = col.max(dim=0, keepdim=True)[0]
-                    scale = 255 / (colmax - colmin)
-                    alpha = random.random()
-                    col = (1 - alpha + alpha * scale) * col - alpha * colmin * scale
-                col.mul_(1 / 250.)
-
-        if self.train and random.random() < 0.2:
-            norm.fill_(0.)
+                colmin = col.min(dim=0, keepdim=True)[0]
+                colmax = col.max(dim=0, keepdim=True)[0]
+                scale = 255 / (colmax - colmin)
+                alpha = random.random()
+                col = (1 - alpha + alpha * scale) * col - alpha * colmin * scale
+            col.mul_(1 / 250.)
 
         height = xyz[:, 2:]
-        feature = torch.cat([col, height, norm], dim=1)
+        feature = torch.cat([col, height], dim=1)
 
-        cam_helper = CameraHelper(
-            self.cam_opts, 
-            batch_size=self.batch_size, 
-            device=xyz.device
-        )
+        cam_helper = CameraHelper(self.cam_opts, batch_size=self.batch_size, device=xyz.device)
         cam_helper.projects(xyz)
         cam_helper.cam_points.__update_attr__('p', xyz)
-        cam_helper.cam_points = make_cam_points(
-            cam_helper.cam_points, 
-            self.k, 
-            self.grid_size,
-            None, 
-            up_sample=True, 
-            alpha=self.alpha
-        )
+        cam_helper.cam_points = make_cam_points(cam_helper.cam_points, self.k, self.grid_size,
+                                                None, up_sample=True, alpha=self.alpha)
         cam_helper.cam_points.__update_attr__('f', feature)
         cam_helper.cam_points.__update_attr__('y', lbl)
         cam_helper.cam_points.__update_attr__('rgb', rgb)
@@ -172,42 +140,52 @@ class S3DIS(Dataset):
         pick = idx % self.loop * 5
 
         idx //= self.loop
-        xyz, col, norm, lbl = self.datas[idx]
+        xyz, col, lbl = self.datas[idx]
 
-        xyz = torch.from_numpy(xyz).float()
-        lbl = torch.from_numpy(lbl).long()
-        col = torch.from_numpy(col).float()
-        norm = torch.from_numpy(norm).float()
+        # 保留原始完整点云和标签
+        full_xyz = xyz.clone()
+        full_lbl = lbl.clone()   
 
         indices = grid_subsampling_test(xyz, 0.04, 2.5 / 14, pick=pick)
         xyz = xyz[indices]
         lbl = lbl[indices]
         col = col[indices].float()
         rgb = col.clone()
-        norm = norm[indices]
+
+        visible_ds = torch.ones(xyz.shape[0], dtype=torch.bool)
+        visible_full = torch.ones(full_xyz.shape[0], dtype=torch.bool)
+        kdt = KDTree(xyz.numpy(), visible_ds.numpy())
+        _, full_nn = kdt.query(full_xyz.numpy(), visible_full.numpy(), k=1)
+        full_nn = torch.as_tensor(full_nn, dtype=torch.long).reshape(-1)
 
         col.mul_(1 / 250.)
         xyz -= xyz.min(dim=0)[0]
-        feature = torch.cat([col, xyz[:, 2:], norm], dim=1)
+        feature = torch.cat([col, xyz[:, 2:]], dim=1)
 
         cam_helper = CameraHelper(self.cam_opts, batch_size=self.batch_size, device=xyz.device)
         cam_helper.projects(xyz)
         cam_helper.cam_points.__update_attr__('p', xyz)
-        cam_helper.cam_points = make_cam_points(
-            cam_helper.cam_points, 
-            self.k, 
-            self.grid_size,
-            None, 
-            up_sample=True, 
-            alpha=self.alpha
-        )
+        cam_helper.cam_points = make_cam_points(cam_helper.cam_points, self.k, self.grid_size,
+                                                None, up_sample=True, alpha=self.alpha)
         cam_helper.cam_points.__update_attr__('f', feature)
         cam_helper.cam_points.__update_attr__('y', lbl)
         cam_helper.cam_points.__update_attr__('rgb', rgb)
-        return cam_helper.cam_points
+        return cam_helper.cam_points, full_nn, full_lbl
 
 
 def s3dis_collate_fn(batch):
     cam_points_list = list(batch)
     new_cam_points = merge_cam_points(cam_points_list)
     return new_cam_points
+
+
+
+def s3dis_test_collate_fn(batch):
+    cam_points_list = [item[0] for item in batch]
+    full_nn_list = [item[1] for item in batch]
+    full_lbl_list = [item[2] for item in batch]
+    cam_points_list = list(cam_points_list)
+    new_cam_points = merge_cam_points(cam_points_list)
+    full_nn = full_nn_list[0]
+    full_lbl = full_lbl_list[0]
+    return new_cam_points, full_nn, full_lbl

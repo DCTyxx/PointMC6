@@ -16,7 +16,7 @@ from tqdm import tqdm
 from backbone.model import SegSemHead, PointMC
 from backbone.camera import merge_cam_points
 from s3dis.configs import model_configs
-from s3dis.dataset_base import S3DIS, s3dis_collate_fn
+from s3dis.dataset import S3DIS, s3dis_collate_fn
 from utils.config import EasyConfig
 from utils.logger import setup_logger_dist, format_dict, format_list
 from utils.metrics import Timer, AverageMeter, Metric2

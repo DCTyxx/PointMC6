@@ -30,6 +30,10 @@ from utils.metrics import Timer, Metric2, AverageMeter
 from utils.misc import set_random_seed, save_state, cal_model_params, load_state_finetune, resume_state, load_state
 
 
+def get_voxel_max(cfg_obj, default=80000):
+    return getattr(cfg_obj, 'voxel_max', default)
+
+
 def prepare_exp(cfg):
     exp_root = 'exp'
     exp_id = len(glob(f'{exp_root}/{cfg.exp}-*'))
@@ -248,7 +252,7 @@ def main(cfg):
             loop=cfg.train_loop,
             train=True,
             warmup=False,
-            voxel_max=cfg.model_cfg.train_cfg.voxel_max,
+            voxel_max=get_voxel_max(cfg.model_cfg.train_cfg),
             k=cfg.model_cfg.train_cfg.k,
             grid_size=cfg.model_cfg.train_cfg.grid_size,
             alpha=cfg.model_cfg.train_cfg.alpha,
@@ -272,7 +276,7 @@ def main(cfg):
             loop=cfg.val_loop,
             train=False,
             warmup=False,
-            voxel_max=cfg.model_cfg.train_cfg.voxel_max,
+            voxel_max=get_voxel_max(cfg.model_cfg.train_cfg),
             k=cfg.model_cfg.train_cfg.k,
             grid_size=cfg.model_cfg.train_cfg.grid_size,
             alpha=cfg.model_cfg.train_cfg.alpha,

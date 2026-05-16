@@ -16,12 +16,16 @@ from tqdm import tqdm
 from backbone.model import SegSemHead, PointMC
 from backbone.camera import merge_cam_points
 from s3dis.configs import model_configs
-from s3dis.dataset_base import S3DIS, s3dis_test_collate_fn
+from s3dis.dataset import S3DIS, s3dis_test_collate_fn
 from utils.config import EasyConfig
 from utils.logger import setup_logger_dist, format_dict, format_list
 from utils.metrics import Timer, AverageMeter, Metric2
 from utils.misc import set_random_seed, cal_model_params, cal_model_flops, load_state, backup_checkpoint
 from utils.visual_utils import write_obj
+
+
+def get_voxel_max(cfg_obj, default=30000):
+    return getattr(cfg_obj, 'voxel_max', default)
 
 
 def prepare_exp(cfg):
@@ -48,7 +52,7 @@ def cal_flops(cfg, model):
         loop=1,
         train=True,
         warmup=False,
-        voxel_max=cfg.model_cfg.train_cfg.voxel_max,
+        voxel_max=get_voxel_max(cfg.model_cfg.train_cfg),
         k=cfg.model_cfg.train_cfg.k,
         grid_size=cfg.model_cfg.train_cfg.grid_size,
         alpha=cfg.model_cfg.train_cfg.alpha,
@@ -107,7 +111,7 @@ def main(cfg):
         loop=cfg.test_loop,
         train=False,
         warmup=False,
-        voxel_max=cfg.model_cfg.train_cfg.voxel_max,
+        voxel_max=get_voxel_max(cfg.model_cfg.train_cfg),
         k=cfg.model_cfg.train_cfg.k,
         grid_size=cfg.model_cfg.train_cfg.grid_size,
         alpha=cfg.model_cfg.train_cfg.alpha,

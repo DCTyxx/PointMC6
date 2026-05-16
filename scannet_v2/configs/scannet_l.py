@@ -12,7 +12,6 @@ class ScanNetV2Config(EasyConfig):
         self.name = 'ScanNetV2Config'
         self.k = [24, 24, 24, 24, 24]
         self.grid_size = [0.04, 0.08, 0.16, 0.32]
-        self.voxel_max = 80000
         self.voxel_max_rate = 0.6
         self.camera_num = 64
         self.cam_opts = CameraOptions.default(n_cameras=self.camera_num, cam_gen_method='center')

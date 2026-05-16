@@ -13,7 +13,6 @@ class S3disConfig(EasyConfig):
         self.name = 'S3disConfig'
         self.k = [24, 24, 24, 24]
         self.grid_size = [0.08, 0.16, 0.32]
-        self.voxel_max = 30000
         self.voxel_max_rate = 0.6
         self.cam_opts = CameraOptions.default(n_cameras=64, cam_gen_method='cycle')
         self.alpha = 0.1

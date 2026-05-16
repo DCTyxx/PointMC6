@@ -1,4 +1,7 @@
-import __init__
+try:
+    from . import __init__  # type: ignore  # noqa: F401
+except ImportError:
+    import __init__  # type: ignore  # noqa: F401
 
 import os
 import sys
@@ -13,13 +16,8 @@ from typing import Sequence
 from pathlib import Path
 from torch.utils.data import Dataset
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../'))
-
 from backbone.camera import CameraOptions, CameraHelper, make_cam_points, merge_cam_points
-from backbone.data_augmentation import Compose
 from utils.cutils import grid_subsampling, grid_subsampling_test
-
-
 
 class ElasticDistortion(object):
     def __init__(self, distortion_params=None):
@@ -117,7 +115,7 @@ class ScanNetV2(Dataset):
     }
 
     def __init__(self,
-                 base_dir: Path,
+                 dataset_dir: Path,
                  loop=6,
                  train=True,
                  warmup=False,
@@ -126,15 +124,10 @@ class ScanNetV2(Dataset):
                  grid_size=[0.04, 0.08, 0.16, 0.32],
                  alpha=0.,
                  batch_size=8,
-                 cam_opts: CameraOptions = CameraOptions.default(cam_gen_method='center'),
-                 serialize=False,
-                 order_list=None,
-                 hwd=False,
-                 train_transform=None,
-                 train_geom_transform=None,
-                 train_color_transform=None,
+                 cam_opts: CameraOptions = CameraOptions.default(),
+                 **kwargs
                  ):
-        self.data_root = Path(base_dir)
+        self.data_root = Path(dataset_dir)
         self.split = "train" if train else "val"
         self.data_paths = self.get_data_list()
         self.loop = loop
@@ -146,12 +139,6 @@ class ScanNetV2(Dataset):
         self.alpha = alpha
         self.batch_size = batch_size
         self.cam_opts = cam_opts
-        self.serialize = serialize
-        self.order_list = order_list
-        self.hwd = hwd
-        self.train_transform = Compose(train_transform) if self.train and train_transform is not None else None
-        self.train_geom_transform = Compose(train_geom_transform) if self.train and train_geom_transform is not None else None
-        self.train_color_transform = Compose(train_color_transform) if self.train and train_color_transform is not None else None
 
         assert len(self.data_paths) > 0
 
@@ -201,34 +188,19 @@ class ScanNetV2(Dataset):
 
         idx //= self.loop
         xyz, col, norm, lbl = self.datas[idx]
-
-        if self.train_transform is not None or self.train_geom_transform is not None:
-            data_dict = {
-                "coord": xyz.detach().cpu().numpy(),
-                "color": col.detach().cpu().numpy(),
-                "normal": norm.detach().cpu().numpy(),
-                "segment": lbl.detach().cpu().numpy(),
-            }
-            if self.train_transform is not None:
-                data_dict = self.train_transform(data_dict)
-            if self.train_geom_transform is not None:
-                data_dict = self.train_geom_transform(data_dict)
-            xyz = torch.from_numpy(data_dict["coord"]).float()
-            col = torch.from_numpy(data_dict["color"]).float()
-            norm = torch.from_numpy(data_dict["normal"]).float()
-            lbl = torch.from_numpy(data_dict["segment"]).long()
-        else:
-            angle = random.random() * 2 * math.pi
-            cos, sin = math.cos(angle), math.sin(angle)
-            rotmat = torch.tensor([[cos, sin, 0], [-sin, cos, 0], [0, 0, 1]])
-            norm = norm @ rotmat
-            rotmat *= random.uniform(0.8, 1.2)
-            xyz = xyz @ rotmat
-            xyz = self.els(xyz)
+        # data augmentation
+        angle = random.random() * 2 * math.pi
+        cos, sin = math.cos(angle), math.sin(angle)
+        rotmat = torch.tensor([[cos, sin, 0], [-sin, cos, 0], [0, 0, 1]])
+        norm = norm @ rotmat
+        rotmat *= random.uniform(0.8, 1.2)
+        xyz = xyz @ rotmat
+        xyz = self.els(xyz)
         xyz -= xyz.min(dim=0)[0]
-
+        
         # here grid size is assumed 0.02, so estimated downsampling ratio is ~1.5
         indices = grid_subsampling(xyz, 0.02, 2.5 / 1.5)
+        
         xyz = xyz[indices]
         if xyz.shape[0] > self.voxel_max:
             pt = random.choice(xyz)
@@ -260,12 +232,11 @@ class ScanNetV2(Dataset):
         cam_helper = CameraHelper(self.cam_opts, batch_size=self.batch_size, device=xyz.device)
         cam_helper.projects(xyz)
         cam_helper.cam_points.__update_attr__('p', xyz)
+        cam_helper.cam_points = make_cam_points(cam_helper.cam_points, self.k, self.grid_size,
+                                                None, up_sample=True, alpha=self.alpha)
         cam_helper.cam_points.__update_attr__('f', feature)
         cam_helper.cam_points.__update_attr__('y', lbl)
         cam_helper.cam_points.__update_attr__('rgb', rgb)
-        
-        cam_helper.cam_points = make_cam_points(cam_helper.cam_points, self.k, self.grid_size, up_sample=True, alpha=self.alpha)
-        
         return cam_helper.cam_points
 
     def get_test_item(self, idx):
@@ -302,7 +273,8 @@ class ScanNetV2(Dataset):
         cam_helper = CameraHelper(self.cam_opts, batch_size=self.batch_size, device=xyz.device)
         cam_helper.projects(xyz)
         cam_helper.cam_points.__update_attr__('p', xyz)
-        cam_helper.cam_points = make_cam_points(cam_helper.cam_points, self.k, self.grid_size, up_sample=True, alpha=self.alpha)
+        cam_helper.cam_points = make_cam_points(cam_helper.cam_points, self.k, self.grid_size,
+                                                None, up_sample=True, alpha=self.alpha)
         cam_helper.cam_points.__update_attr__('f', feature)
         cam_helper.cam_points.__update_attr__('y', lbl)
         cam_helper.cam_points.__update_attr__('rgb', rgb)
@@ -316,7 +288,6 @@ def scannetv2_collate_fn(batch):
 
 
 
-
 if __name__ == '__main__':
         
     from torch.utils.data import DataLoader
@@ -326,12 +297,12 @@ if __name__ == '__main__':
             loop=6,
             train=True,
             warmup=False,
-            voxel_max=80000,
+            voxel_max=30000,
             k=[24, 24, 24, 24, 24],
             grid_size=[0.04, 0.08, 0.16, 0.32],
             alpha=0.1,
             batch_size=8,
-            cam_opts=CameraOptions.default(n_cameras=64, cam_gen_method='center'),
+            cam_opts=CameraOptions.default(n_cameras=96)
         ),
         batch_size=8,
         collate_fn=scannetv2_collate_fn,
@@ -344,8 +315,4 @@ if __name__ == '__main__':
 
     for data in train_loader:
         # Process your data here
-        print(data.p.shape)  # Example: print the shape of the point coordinates
-        print(data.f.shape)  # Example: print the shape of the features
-        print(data.y.shape)  # Example: print the shape of the labels
-        print(data.curvature.shape)  # Example: print the shape of the curvature
-        # break  # Remove this break to process the entire datasets
+        print(data.pts_list[0].tolist())

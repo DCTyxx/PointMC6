@@ -24,6 +24,10 @@ from utils.misc import set_random_seed, resume_state, cal_model_params, cal_mode
 from utils.visual_utils import write_obj
 
 
+def get_voxel_max(cfg_obj, default=80000):
+    return getattr(cfg_obj, 'voxel_max', default)
+
+
 def prepare_exp(cfg):
     exp_root = 'exp-test'
     exp_id = len(glob(f'{exp_root}/{cfg.exp}-*'))
@@ -47,7 +51,7 @@ def cal_flops(cfg, model):
         loop=1,
         train=True,
         warmup=False,
-        voxel_max=cfg.model_cfg.train_cfg.voxel_max,
+        voxel_max=get_voxel_max(cfg.model_cfg.train_cfg),
         k=cfg.model_cfg.train_cfg.k,
         grid_size=cfg.model_cfg.train_cfg.grid_size,
         alpha=cfg.model_cfg.train_cfg.alpha,
@@ -107,7 +111,7 @@ def main(cfg):
             loop=cfg.test_loop,
             train=False,
             warmup=False,
-            voxel_max=cfg.model_cfg.train_cfg.voxel_max,
+            voxel_max=get_voxel_max(cfg.model_cfg.train_cfg),
             k=cfg.model_cfg.train_cfg.k,
             grid_size=cfg.model_cfg.train_cfg.grid_size,
             alpha=cfg.model_cfg.train_cfg.alpha,
