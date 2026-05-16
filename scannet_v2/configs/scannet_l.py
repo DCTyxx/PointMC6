@@ -14,7 +14,8 @@ class ScanNetV2Config(EasyConfig):
         self.grid_size = [0.04, 0.08, 0.16, 0.32]
         self.voxel_max = 80000
         self.voxel_max_rate = 0.6
-        self.cam_opts = CameraOptions.default(cam_gen_method='rff', cam_feature=[256, 4])
+        self.camera_num = 64
+        self.cam_opts = CameraOptions.default(n_cameras=self.camera_num, cam_gen_method='center')
         self.alpha = 0.1
         self.train_transform = [
             dict(type='RandomRotate', angle=[-1, 1], axis='z', always_apply=True),
@@ -39,7 +40,8 @@ class ScanNetV2WarmupConfig(EasyConfig):
         self.k = [24, 24, 24, 24, 24]
         self.grid_size = [0.04, 0.08, 0.16, 0.32]
         self.voxel_max = 80000
-        self.cam_opts = CameraOptions.default(n_cameras=64, cam_gen_method='center')
+        self.camera_num = 64
+        self.cam_opts = CameraOptions.default(n_cameras=self.camera_num, cam_gen_method='center')
         self.alpha = 0.1
         if self.alpha == 0:
             self.cam_opts.n_cameras = 1  # whatever

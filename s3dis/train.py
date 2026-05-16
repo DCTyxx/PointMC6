@@ -15,7 +15,7 @@ from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 
-from backbone.model_cSSM import SegSemHead, PointMC
+from backbone.model import SegSemHead, PointMC
 from s3dis.configs import model_configs
 from s3dis.dataset_base import S3DIS, s3dis_collate_fn, s3dis_test_collate_fn
 from utils.config import EasyConfig
@@ -53,6 +53,10 @@ def collect_mci_gate_means(model):
                 gate_means.append(val)
 
     return gate_means
+
+
+def get_voxel_max(cfg_obj, default=30000):
+    return getattr(cfg_obj, 'voxel_max', default)
 
 
 def warmup(cfg, model: nn.Module, warmup_loader):
@@ -178,7 +182,7 @@ def main(cfg):
             loop=cfg.batch_size,
             train=True,
             warmup=True,
-            voxel_max=cfg.model_cfg.warmup_cfg.voxel_max,
+            voxel_max=get_voxel_max(cfg.model_cfg.warmup_cfg),
             k=cfg.model_cfg.warmup_cfg.k,
             grid_size=cfg.model_cfg.warmup_cfg.grid_size,
             alpha=cfg.model_cfg.warmup_cfg.alpha,
@@ -200,7 +204,7 @@ def main(cfg):
             loop=cfg.train_loop,
             train=True,
             warmup=False,
-            voxel_max=cfg.model_cfg.train_cfg.voxel_max,
+            voxel_max=get_voxel_max(cfg.model_cfg.train_cfg),
             k=cfg.model_cfg.train_cfg.k,
             grid_size=cfg.model_cfg.train_cfg.grid_size,
             alpha=cfg.model_cfg.train_cfg.alpha,
@@ -225,7 +229,7 @@ def main(cfg):
             loop=cfg.val_loop,
             train=False,
             warmup=False,
-            voxel_max=cfg.model_cfg.train_cfg.voxel_max,
+            voxel_max=get_voxel_max(cfg.model_cfg.train_cfg),
             k=cfg.model_cfg.train_cfg.k,
             grid_size=cfg.model_cfg.train_cfg.grid_size,
             alpha=cfg.model_cfg.train_cfg.alpha,
@@ -381,7 +385,7 @@ if __name__ == '__main__':
     parser.add_argument('--mode', type=str, required=False, default='train', choices=['train', 'finetune', 'resume'])
     parser.add_argument('--ckpt', type=str, required=False, default='')
     parser.add_argument('--seed', type=int, required=False, default=np.random.randint(1, 10000))
-    parser.add_argument('--model_size', type=str, required=False, default='l_RFF',
+    parser.add_argument('--model_size', type=str, required=False, default='l',
                         choices=['s', 'l', 'c', 'l_RFF'])
 
     # for dataset

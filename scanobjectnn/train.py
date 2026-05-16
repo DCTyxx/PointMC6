@@ -16,7 +16,7 @@ from tqdm import tqdm
 from backbone.model_cSSM import ClsHead, PointMC
 
 from scanobjectnn.configs import model_configs
-from scanobjectnn.dataset_origin import ScanObjectNN, scanobjectnn_collate_fn
+from scanobjectnn.dataset import ScanObjectNN, scanobjectnn_collate_fn
 from utils.config import EasyConfig
 from utils.logger import setup_logger_dist, format_dict
 from utils.metrics import Timer, Metric2, AverageMeter
@@ -299,7 +299,7 @@ if __name__ == '__main__':
     parser.add_argument('--mode', type=str, required=False, default='train', choices=['train', 'finetune', 'resume'])
     parser.add_argument('--ckpt', type=str, required=False, default='')
     parser.add_argument('--seed', type=int, required=False, default=np.random.randint(1, 10000))
-    parser.add_argument('--model_size', type=str, required=False, default='l_RFF',
+    parser.add_argument('--model_size', type=str, required=False, default='l',
                         choices=['l', 'l_RFF'])
 
     # for dataset
